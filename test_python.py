@@ -141,7 +141,7 @@ def main():
     print("Queries with relevance judgments:", len(qrels))
 
     searcher = LuceneSearcher(str(INDEX_DIR))
-    searcher.set_bm25()
+    searcher.set_bm25(k1=0.9, b=0.4)
     model = CrossEncoder(MODEL_NAME)
 
     qrels_rank = rerank(queries, None, searcher, model)
