@@ -1,0 +1,96 @@
+<mxfile host="app.diagrams.net">
+  <diagram name="Page-1" id="9wTod1vsLt99nxWaipvo">
+    <mxGraphModel dx="3120" dy="2480" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="690" pageHeight="980" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-8" edge="1" parent="1" source="ntWBmueY8Kyi5rOEmmIC-1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;defaultLabelBackgroundColor=page;" target="ntWBmueY8Kyi5rOEmmIC-7" value="">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-9" edge="1" parent="1" source="ntWBmueY8Kyi5rOEmmIC-1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;entryX=0.5;entryY=0;entryDx=0;entryDy=0;defaultLabelBackgroundColor=page;" target="ntWBmueY8Kyi5rOEmmIC-6">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-14" edge="1" parent="1" source="ntWBmueY8Kyi5rOEmmIC-1" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;defaultLabelBackgroundColor=page;endArrow=none;endFill=0;" target="ntWBmueY8Kyi5rOEmmIC-3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-1" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="Query" vertex="1">
+          <mxGeometry height="60" width="120" x="-50" y="110" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-2" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="Relevancy / Filter and or Reranking" vertex="1">
+          <mxGeometry height="30" width="140" x="230" y="-230" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-15" edge="1" parent="1" source="ntWBmueY8Kyi5rOEmmIC-3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;defaultLabelBackgroundColor=page;endArrow=none;endFill=0;" target="ntWBmueY8Kyi5rOEmmIC-4">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-3" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="Passages" vertex="1">
+          <mxGeometry height="60" width="120" x="250" y="110" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-4" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="Context:&lt;div&gt;Reasoning chain - Requested summary&lt;/div&gt;" vertex="1">
+          <mxGeometry height="60" width="120" x="550" y="110" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-5" parent="1" style="shape=callout;whiteSpace=wrap;html=1;perimeter=calloutPerimeter;position2=0.08;" value="Reasoning chain is raw, unclean - first reasoning block only.&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div&gt;Requested summary could encapsulate evidence as captured by multiple thinking blocks&lt;/div&gt;" vertex="1">
+          <mxGeometry height="150" width="190" x="690" y="-50" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-6" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="Query type" vertex="1">
+          <mxGeometry height="60" width="120" x="-430" y="240" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-7" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="Generate multiple queries. At different temperature, so the generated queries are more different from eachother" vertex="1">
+          <mxGeometry height="110" width="130" x="-55" y="230" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-11" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="&quot;How many&quot; - count" vertex="1">
+          <mxGeometry height="30" width="130" x="-600" y="340" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-12" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="Minimum, Max, Average" vertex="1">
+          <mxGeometry height="30" width="160" x="-460" y="340" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-13" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="Contains entity" vertex="1">
+          <mxGeometry height="30" width="130" x="-290" y="340" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-17" parent="1" style="shape=callout;whiteSpace=wrap;html=1;perimeter=calloutPerimeter;position2=0.08;" value="Single passage for relevancy filtering.&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div&gt;Passages as the criteria itself, use choice to get probability dist.&lt;/div&gt;&lt;div&gt;Problem is if many passages are given, many will likely be prob 0.0, so their ranking is not &#39;accurate&#39;/relevant&lt;/div&gt;" vertex="1">
+          <mxGeometry height="190" width="250" x="320" y="-90" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-20" parent="1" style="shape=curlyBracket;whiteSpace=wrap;html=1;rounded=1;flipH=1;labelPosition=right;verticalLabelPosition=middle;align=left;verticalAlign=middle;labelPerimeter=1;legacyAnchorPoints=0;rotation=90;" value="" vertex="1">
+          <mxGeometry height="1510" width="20" x="290" y="-25" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-21" parent="1" style="shape=curlyBracket;whiteSpace=wrap;html=1;rounded=1;flipH=1;labelPosition=right;verticalLabelPosition=middle;align=left;verticalAlign=middle;labelPerimeter=1;legacyAnchorPoints=0;rotation=-90;" value="" vertex="1">
+          <mxGeometry height="1510" width="20" x="290" y="25" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-22" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="Filtering" vertex="1">
+          <mxGeometry height="30" width="60" x="-489" y="810" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-23" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="Reranking" vertex="1">
+          <mxGeometry height="30" width="60" x="1020" y="820" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-26" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="Split passage into:&lt;div&gt;title, section, content&lt;/div&gt;&lt;div&gt;&lt;br&gt;&lt;/div&gt;&lt;div&gt;Useful for?&lt;/div&gt;" vertex="1">
+          <mxGeometry height="100" width="140" x="240" y="230" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-27" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="&lt;b&gt;State&lt;/b&gt;" vertex="1">
+          <mxGeometry height="30" width="60" x="-630" y="-60" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-28" parent="1" style="text;html=1;whiteSpace=wrap;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;rounded=0;" value="&lt;b&gt;Questions&lt;/b&gt;" vertex="1">
+          <mxGeometry height="30" width="60" x="-630" y="760" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-29" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="Reranking of (sub)set" vertex="1">
+          <mxGeometry height="60" width="120" x="800" y="921" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-30" parent="1" style="text;strokeColor=none;fillColor=none;html=1;whiteSpace=wrap;verticalAlign=middle;overflow=hidden;" value="&lt;ol&gt;&lt;li&gt;Full BM25&lt;/li&gt;&lt;li&gt;MiniLM @&amp;nbsp;&lt;/li&gt;&lt;/ol&gt;" vertex="1">
+          <mxGeometry height="80" width="120" x="800" y="981" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-31" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="Reranking tournament style" vertex="1">
+          <mxGeometry height="60" width="120" x="1130" y="921" as="geometry" />
+        </mxCell>
+        <UserObject label="https://arxiv.org/html/2406.11678v1#S3" link="https://arxiv.org/html/2406.11678v1#S3" id="ntWBmueY8Kyi5rOEmmIC-32">
+          <mxCell parent="1" style="text;html=1;strokeColor=none;fillColor=none;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#0000EE;fontStyle=4;" vertex="1">
+            <mxGeometry height="30" width="230" x="1260" y="921" as="geometry" />
+          </mxCell>
+        </UserObject>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-34" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="Relevant or not per passage" vertex="1">
+          <mxGeometry height="30" width="109" x="-630" y="880" as="geometry" />
+        </mxCell>
+        <mxCell id="ntWBmueY8Kyi5rOEmmIC-35" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="" vertex="1">
+          <mxGeometry height="41" width="140" x="-440" y="880" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
