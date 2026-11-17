@@ -11,7 +11,8 @@ from typing import List, Dict, Any, Set
 class BaseRetriever:
     def __init__(self, config):
         self.topk = config.retrieval_topk
-        self.index_path = Path("indexes/lucene-index-wiki2-large") #Path("indexes/lucene-index-wiki2-small")
+
+        self.index_path = Path("/vol/csedu-nobackup/course/I00041_informationretrieval/users/ableckmann/indexes/lucene-index-wiki2-large") #Path("/vol/csedu-nobackup/course/I00041_informationretrieval/users/ableckmann/indexes/lucene-index-wiki2-large") 
         self.retrieval_model_path = "cross-encoder/ms-marco-MiniLM-L6-v2"
 
     def _search(self, query: str, num: int = None, return_score: bool = False, qid: str = None):
@@ -35,10 +36,10 @@ class RerankRetriever(BaseRetriever):
         self.searcher.set_bm25(k1=0.9, b=0.4)
 
         self.max_process_num = 8
-    
+        
         # Second-stage
-        self.cross_encoder = CrossEncoder(self.retrieval_model_path)
-    
+        self.cross_encoder = CrossEncoder(self.retrieval_model_path, device="cuda:1")    
+
     def set_topk(self, new_k):
         self.topk = new_k
     
@@ -81,6 +82,10 @@ You can search as many times as your want.
 If you find no further external knowledge needed, you can directly provide the answer inside <answer> and </answer>, without detailed illustrations. For example, <answer> Beijing </answer>. Question: {question}\n"""
 # SYSTEM_PROMPT_NO_RETRIEVAL = 'Answer the given question. You must conduct reasoning inside <think> and </think>. Then you must provide the answer inside <answer> and </answer>. Provide only SHORT form answers, NOT complete sentence, without any additional text or explanation.'
 SYSTEM_PROMPT_SINGLE_RETRIEVAL = 'You are tasked to answer the given question. To do this, first you MUST conduct reasoning inside <think> and </think>. Then you MUST provide the answer inside <answer> and </answer>. The retrieved information is inserted into <information> </information>. Provide only SHORT form answers, NOT complete sentence, without any additional text or explanation.'
+
+
+
+
 
 
 def extract_entity_id(passage_id: str) -> str:
@@ -520,15 +525,13 @@ class LLMGenerator_hf_local:
 class BasicRAG:
     def __init__(self, device, args):
         self.args = args
-
-        quantization_config = transformers.BitsAndBytesConfig(
-            load_in_4bit=True,
-            bnb_4bit_quant_type="nf4",
-            bnb_4bit_compute_dtype=torch.float16,
-            bnb_4bit_use_double_quant=True,
-        )
         
-        backbone_model = transformers.AutoModelForCausalLM.from_pretrained(args.model_name_or_path, quantization_config=quantization_config).to(device)
+        backbone_model = transformers.AutoModelForCausalLM.from_pretrained(
+            args.model_name_or_path,
+            dtype=torch.bfloat16,
+            device_map="auto",
+            max_memory={0: "8GiB", 1: "9GiB"},   # keep ~2 GiB free on each 11 GB card
+        ).eval()
         backbone_tokenizer = transformers.AutoTokenizer.from_pretrained(args.model_name_or_path)
         self.generator = LLMGenerator_hf_local(backbone_model, backbone_tokenizer, device, args)
         
@@ -647,3 +650,18 @@ class SingleRetrieval(BasicRAG):
         ]
         
         return reasoning_path, prediction
+
+
+from types import SimpleNamespace
+
+if __name__ == "__main__":
+    args = SimpleNamespace(
+        model_name_or_path="/vol/csedu-nobackup/course/I00041_informationretrieval/shared/SearchR1-nq_hotpotqa_train-qwen2.5-7b-it-em-grpo-v0.3",
+        retrieval_topk=3,
+    )
+    rag = SingleRetrieval("cuda:0", args)
+    question = "How many German comedy films about emotions have a stated duration?"
+    path, prediction = rag.inference(question)
+    print("Retrieved:", [d["id"] for d in path[0]["docs"]])
+    print("Think:", path[1]["think"])
+    print("Prediction:", prediction)
