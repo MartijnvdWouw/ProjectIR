@@ -520,8 +520,15 @@ class LLMGenerator_hf_local:
 class BasicRAG:
     def __init__(self, device, args):
         self.args = args
+
+        quantization_config = transformers.BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_compute_dtype=torch.float16,
+            bnb_4bit_use_double_quant=True,
+        )
         
-        backbone_model = transformers.AutoModelForCausalLM.from_pretrained(args.model_name_or_path, dtype=torch.bfloat16).to(device)
+        backbone_model = transformers.AutoModelForCausalLM.from_pretrained(args.model_name_or_path, quantization_config=quantization_config).to(device)
         backbone_tokenizer = transformers.AutoTokenizer.from_pretrained(args.model_name_or_path)
         self.generator = LLMGenerator_hf_local(backbone_model, backbone_tokenizer, device, args)
         
