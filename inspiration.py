@@ -1,27 +1,16 @@
+from pathlib import Path
+from pyserini.search.lucene import LuceneSearcher
+from sentence_transformers.cross_encoder import CrossEncoder
+import json
+import re
+import transformers
+import torch
+
 class BaseRetriever:
     def __init__(self, config):
-        self.config = config
-        self.retriever_name = config.retriever_name
-        self.corpus_path = config.corpus_path
         self.topk = config.retrieval_topk
-        self._docid_to_doc = None
-        if config.retriever_name in ['bm25', 'rerank_l6', 'rerank_l12']:
-            self.index_path = f"{config.index_dir}/bm25_index"
-            self.pooling_method = None
-            self.retrieval_model_path = "cross-encoder/ms-marco-MiniLM-L-6-v2" # "cross-encoder/ms-marco-MiniLM-L-6-v2", "cross-encoder/ms-marco-MiniLM-L12-v2"
-        elif config.retriever_name in ['oracle', 'precomputed']:
-            # No neural model or index - uses qrels or precomputed TREC run
-            self.index_path = None
-            self.pooling_method = None
-            self.retrieval_model_path = None
-        elif config.retriever_name == 'spladepp':
-            self.index_path = f"{config.index_dir}/spladepp_index"
-            self.pooling_method = None
-            self.retrieval_model_path = MODEL2PATH[config.retriever_name]
-        else:
-            self.index_path = f"{config.index_dir}/{config.retriever_name}_Flat.index"
-            self.retrieval_model_path = MODEL2PATH[config.retriever_name]
-            self.pooling_method = MODEL2POOLING[config.retriever_name]
+        self.index_path = Path("indexes/lucene-index-wiki2-large") #Path("indexes/lucene-index-wiki2-small")
+        self.retrieval_model_path = "cross-encoder/ms-marco-MiniLM-L6-v2"
 
     def _search(self, query: str, num: int = None, return_score: bool = False, qid: str = None):
         raise NotImplementedError
@@ -39,22 +28,17 @@ class BaseRetriever:
 class RerankRetriever(BaseRetriever):
     def __init__(self, config):
         super().__init__(config)
-        # Frist-stage
-        self.searcher = LuceneSearcher(self.index_path)
-        self.searcher.set_bm25(config.bm25_k1, config.bm25_b)
-        self.contain_doc = self._check_contain_doc()
-        if not self.contain_doc:
-            self.corpus = load_corpus(self.corpus_path)
+        # First-stage
+        self.searcher = LuceneSearcher(str(self.index_path))
+        self.searcher.set_bm25(k1=0.9, b=0.4)
+
         self.max_process_num = 8
     
         # Second-stage
-        self.cross_encoder = CrossEncoder(self.retrieval_model_path, max_length=config.retrieval_query_max_length)
+        self.cross_encoder = CrossEncoder(self.retrieval_model_path)
     
     def set_topk(self, new_k):
         self.topk = new_k
-      
-    def _check_contain_doc(self):
-        return self.searcher.doc(0).raw() is not None
     
     def _rerank_documents(self, query, contents):
         query_doc_pairs = [(query, doc['contents']) for doc in contents]
@@ -70,20 +54,13 @@ class RerankRetriever(BaseRetriever):
             
         # First-stage
         hits = self.searcher.search(query, first_stage_num)
-        if len(hits) < 1:
+        if len(hits) == 0:
             return ([], []) if return_score else []
         
-        if len(hits) < first_stage_num:
-            warnings.warn('Not enough documents retrieved for first-stage!')
-        else:
+        if len(hits) >= first_stage_num:
             hits = hits[:first_stage_num]
         
-        if self.contain_doc:
-            # all_contents = [json.loads(self.searcher.doc(hit.docid).raw())['contents'] for hit in hits]
-            all_contents = [json.loads(self.searcher.doc(hit.docid).raw()) for hit in hits]
-        else:
-            docids = [hit.docid for hit in hits]
-            all_contents = load_docs(self.corpus, docids)
+        all_contents = [json.loads(self.searcher.doc(hit.docid).raw()) for hit in hits]
         
         # Second-stage
         if len(all_contents) > 0:
@@ -475,171 +452,120 @@ def get_gold_entities_per_query(qrels: Dict[str, List[str]]) -> Dict[str, Set[st
     }
 
 
+class StopOnSequence(transformers.StoppingCriteria):
+    def __init__(self, target_sequences, tokenizer):
+        # Encode the string so we have the exact token-IDs pattern
+        self.target_ids = [tokenizer.encode(target_sequence, add_special_tokens=False) for target_sequence in target_sequences]
+        self.target_lengths = [len(target_id) for target_id in self.target_ids]
+        self._tokenizer = tokenizer
 
-class BaseRetriever:
-    """Base class for all retrieval models."""
+    def __call__(self, input_ids, scores, **kwargs):
+        # Make sure the target IDs are on the same device
+        targets = [torch.as_tensor(target_id, device=input_ids.device) for target_id in self.target_ids]
 
+        if input_ids.shape[1] < min(self.target_lengths):
+            return False
+
+        # Compare the tail of input_ids with our target_ids
+        for i, target in enumerate(targets):
+            if torch.equal(input_ids[0, -self.target_lengths[i]:], target):
+                return True
+
+        return False
+
+class LLMGenerator_hf_local:
+    def __init__(self, generation_model, generation_tokenizer, device, args):
+        self.generator = generation_model
+        self.tokenizer = generation_tokenizer
+        self.device = device
+        self.args = args
+        
+        # ReSearch, SearchR1, StepSearch
+        self.curr_eos = [151645, 151643] # for Qwen2.5 series models
+        rar_sequences = ["</search>", " </search>", "</search>\n", " </search>\n", "</search>\n\n", " </search>\n\n"]
+        rar_answer_sequences = ["</answer>", " </answer>", "</answer>\n", " </answer>\n", "</answer>\n\n", " </answer>\n\n"]
+        self.rar_stopping_criteria = transformers.StoppingCriteriaList([StopOnSequence(rar_sequences, self.tokenizer)])
+        self.rar_answer_stopping_criteria = transformers.StoppingCriteriaList([StopOnSequence(rar_answer_sequences, self.tokenizer)])
+    
+    def generate(
+        self,
+        messages,
+        stopping_criteria=None,
+        max_new_tokens=1024,
+        do_sample=True,
+        temperature=0.7,
+    ):
+        if self.tokenizer.chat_template:
+            input_prompt = self.tokenizer.apply_chat_template(
+                messages,
+                add_generation_prompt=True,
+                tokenize=False
+            )
+        
+        input_ids = self.tokenizer.encode(input_prompt, return_tensors='pt').to(self.device)
+        attention_mask = torch.ones_like(input_ids)
+        outputs = self.generator.generate(
+            input_ids,
+            attention_mask=attention_mask,
+            max_new_tokens=max_new_tokens,
+            stopping_criteria=stopping_criteria,
+            pad_token_id=self.tokenizer.eos_token_id,
+            do_sample=do_sample,
+            temperature=temperature
+        )
+        output_ = outputs[0]
+        generated_tokens = output_[input_ids.shape[1]:]
+        output_text = self.tokenizer.decode(generated_tokens, skip_special_tokens=True)
+        
+        return output_text, output_
+    
+
+class BasicRAG:
     def __init__(self, device, args):
         self.args = args
-        self.device = device
+        
+        backbone_model = transformers.AutoModelForCausalLM.from_pretrained(args.model_name_or_path, dtype=torch.bfloat16).to(device)
+        backbone_tokenizer = transformers.AutoTokenizer.from_pretrained(args.model_name_or_path)
+        self.generator = LLMGenerator_hf_local(backbone_model, backbone_tokenizer, device, args)
+        
+        self.retriever = RerankRetriever(args)
 
-    def retrieve(self, query: str) -> Tuple[List[Dict], List[str]]:
+    # --- Information Extraction Functions
+    def get_unique_docs(self, docs_lst:list):
+        return list({doc['id']: doc for doc in docs_lst}.values())
+
+    def _search_for_step(self, query, qid=None):
         """
-        Retrieve documents for a query.
-
-        Args:
-            query: The search query
-
-        Returns:
-            Tuple of (documents, document_ids) where:
-                - documents: List of retrieved documents with metadata
-                - document_ids: List of document IDs in ranked order
+        For deep_research: retrieve up to max(retrieval_eval_ks), return (docs_for_llm, ranked_list).
+        docs_for_llm = first retrieval_topk (for prompt); ranked_list = [(doc, score), ...] for evaluation.
+        For other methods: return (search_docs, None).
         """
-        raise NotImplementedError
+        if getattr(self.args, 'generation_method', None) != 'deep_research':
+            docs = self.retriever.search(query, qid=qid)
+            return docs, None
+        eval_k = max(self.args.retrieval_eval_ks) if getattr(self.args, 'retrieval_eval_ks', None) else 1000
+        topk = getattr(self.args, 'retrieval_topk', 3)
+        docs, scores = self.retriever.search(query, num=eval_k, return_score=True, qid=qid)
+        if not docs:
+            return [], []
+        ranked_list = list(zip(docs, scores))
+        docs_for_llm = docs[:topk]
+        return docs_for_llm, ranked_list 
+    
+    def get_think(self, text):
+        pattern = re.compile(r"<think>(.*?)</think>", re.DOTALL)
+        matches = pattern.findall(text)
+        return matches[0].strip() if matches else ""
 
+    def get_query(self, text):
+        pattern = re.compile(r"<search>(.*?)</search>", re.DOTALL)
+        matches = pattern.findall(text)
+        return matches[0] if matches else None
 
-class SingleStepRetriever(BaseRetriever):
-    """Single-step retrieval without any reasoning or iteration."""
-
-    def __init__(self, device, args):
-        super().__init__(device, args)
-
-        # Initialize the appropriate retriever
-        if args.retriever_name == 'bm25':
-            self.retriever = BM25Retriever(args)
-        elif args.retriever_name in ['rerank_l6', 'rerank_l12']:
-            self.retriever = RerankRetriever(args)
-        elif args.retriever_name in ['contriever', 'dpr', 'e5', 'bge']:
-            self.retriever = DenseRetriever(args)
-        else:
-            raise ValueError(f"Unknown retriever: {args.retriever_name}")
-
-    def retrieve(self, query: str) -> Tuple[List[Dict], List[str]]:
-        """Perform single-step retrieval."""
-        docs = self.retriever.search(query)
-        doc_ids = [doc['id'] for doc in docs]
-        return docs, doc_ids
-
-class AgenticRetriever(BaseRetriever):
-    """
-    Agentic retrieval that uses an LLM to iteratively refine queries.
-    This is a placeholder for more sophisticated agentic retrieval strategies.
-    """
-
-    def __init__(self, device, args):
-        super().__init__(device, args)
-
-        # Initialize retriever
-        if args.retriever_name == 'bm25':
-            self.retriever = BM25Retriever(args)
-        elif args.retriever_name in ['rerank_l6', 'rerank_l12']:
-            self.retriever = RerankRetriever(args)
-        elif args.retriever_name in ['contriever', 'dpr', 'e5', 'bge']:
-            self.retriever = DenseRetriever(args)
-        else:
-            raise ValueError(f"Unknown retriever: {args.retriever_name}")
-
-        # Initialize LLM generator for query refinement
-        if args.model_source == 'api':
-            self.generator = LLMGenerator_api(args.model_name_or_path)
-        elif args.model_source == 'hf_local':
-            backbone_model = transformers.AutoModelForCausalLM.from_pretrained(
-                args.model_name_or_path,
-                dtype=torch.bfloat16
-            ).to(device)
-            backbone_tokenizer = transformers.AutoTokenizer.from_pretrained(args.model_name_or_path)
-            self.generator = LLMGenerator_hf_local(backbone_model, backbone_tokenizer, device, args)
-        else:
-            raise NotImplementedError(f"Unknown model source: {args.model_source}")
-
-    def retrieve(self, query: str) -> Tuple[List[Dict], List[str]]:
-        """
-        Perform agentic retrieval with query refinement.
-
-        TODO: Implement the actual agentic retrieval logic:
-        1. Generate initial query/queries
-        2. Retrieve documents
-        3. Optionally refine query based on results
-        4. Retrieve again if needed
-        5. Rank and deduplicate results
-        """
-        # For now, just do single-step retrieval as placeholder
-        docs = self.retriever.search(query)
-        doc_ids = [doc['id'] for doc in docs]
-        return docs, doc_ids
-
-
-class RetrievalAgentWithReasoning(BaseRetriever):
-    """
-    Advanced retrieval agent that uses reasoning to decompose queries
-    and perform multi-step retrieval.
-    """
-
-    def __init__(self, device, args):
-        super().__init__(device, args)
-
-        # Initialize retriever
-        if args.retriever_name == 'bm25':
-            self.retriever = BM25Retriever(args)
-        elif args.retriever_name in ['rerank_l6', 'rerank_l12']:
-            self.retriever = RerankRetriever(args)
-        elif args.retriever_name in ['contriever', 'dpr', 'e5', 'bge']:
-            self.retriever = DenseRetriever(args)
-        else:
-            raise ValueError(f"Unknown retriever: {args.retriever_name}")
-
-        # Initialize LLM generator
-        if args.model_source == 'api':
-            self.generator = LLMGenerator_api(args.model_name_or_path)
-        elif args.model_source == 'hf_local':
-            backbone_model = transformers.AutoModelForCausalLM.from_pretrained(
-                args.model_name_or_path,
-                dtype=torch.bfloat16
-            ).to(device)
-            backbone_tokenizer = transformers.AutoTokenizer.from_pretrained(args.model_name_or_path)
-            self.generator = LLMGenerator_hf_local(backbone_model, backbone_tokenizer, device, args)
-        else:
-            raise NotImplementedError(f"Unknown model source: {args.model_source}")
-
-    def retrieve(self, query: str) -> Tuple[List[Dict], List[str]]:
-        """
-        Perform reasoning-based multi-step retrieval.
-
-        TODO: Implement the full reasoning pipeline:
-        1. Decompose complex query into sub-queries
-        2. Retrieve for each sub-query
-        3. Analyze retrieved documents
-        4. Generate follow-up queries if needed
-        5. Aggregate and rank all retrieved documents
-        """
-        # Placeholder: single-step retrieval
-        docs = self.retriever.search(query)
-        doc_ids = [doc['id'] for doc in docs]
-        return docs, doc_ids
-
-
-# Factory function to create retriever instances
-def create_retriever(retriever_type: str, device, args) -> BaseRetriever:
-    """
-    Create a retriever instance based on the specified type.
-
-    Args:
-        retriever_type: Type of retriever ('single_step', 'agentic', 'reasoning')
-        device: CUDA device
-        args: Arguments namespace
-
-    Returns:
-        BaseRetriever instance
-    """
-    if retriever_type == 'single_step':
-        return SingleStepRetriever(device, args)
-    elif retriever_type == 'agentic':
-        return AgenticRetriever(device, args)
-    elif retriever_type == 'reasoning':
-        return RetrievalAgentWithReasoning(device, args)
-    else:
-        raise ValueError(f"Unknown retriever type: {retriever_type}")
-
+    def get_answer(self, text):
+        pattern = re.compile(r"<answer>(.*?)</answer>", re.DOTALL)
+        matches = pattern.findall(text)
+        return matches[0] if matches else None
 
 class SearchR1_Model(BasicRAG):
     def __init__(self, device, args):
@@ -679,18 +605,6 @@ class SearchR1_Model(BasicRAG):
         reasoning_path.append({'think': one_step_think, 'prediction': prediction})
             
         return reasoning_path, prediction
-
-
-    def set_seed(seed):
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
-    np.random.seed(seed)
-    random.seed(seed)
-    os.environ['PYTHONHASHSEED'] = str(seed)
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = False
-    
     
 def passages2string(retrieval_result):
     format_reference = ''
@@ -706,75 +620,7 @@ def passages2string(retrieval_result):
         format_reference += f"Doc {idx+1} (Title: {title}) {text}\n"
     return format_reference
 
-class BasicRAG:
-    def __init__(self, device, args):
-        self.args = args
-        
-        # --- Generators
-        if args.model_source == 'api':
-            self.generator = LLMGenerator_api(args.model_name_or_path)
-        elif args.model_source == 'hf_local':
-            backbone_model = transformers.AutoModelForCausalLM.from_pretrained(args.model_name_or_path, dtype=torch.bfloat16).to(device) # attn_implementation="eager"
-            backbone_tokenizer = transformers.AutoTokenizer.from_pretrained(args.model_name_or_path)
-            self.generator = LLMGenerator_hf_local(backbone_model, backbone_tokenizer, device, args)
-        else:
-            raise NotImplementedError
-        
-        # --- Retrievers 
-        if args.generation_model != "no_retrieval":
-            precomputed_path = getattr(args, 'precomputed_retrieval_path', None)
-            if precomputed_path:
-                self.retriever = PrecomputedRetriever(args, precomputed_path)
-            elif args.retriever_name == 'bm25':
-                self.retriever = BM25Retriever(args)
-            elif args.retriever_name in ['rerank_l6', 'rerank_l12']:
-                self.retriever = RerankRetriever(args)
-            elif args.retriever_name in ['contriever', 'dpr', 'e5', 'bge']:
-                self.retriever = DenseRetriever(args)
-            elif args.retriever_name == 'oracle':
-                qrels = getattr(args, 'qrels', None)
-                if not qrels:
-                    raise ValueError("Oracle retriever requires args.qrels (load qrels when using --retriever oracle)")
-                self.retriever = OracleRetriever(args, qrels)
-
-    # --- Information Extraction Functions
-    def get_unique_docs(self, docs_lst:list):
-        return list({doc['id']: doc for doc in docs_lst}.values())
-
-    def _search_for_step(self, query, qid=None):
-        """
-        For deep_research: retrieve up to max(retrieval_eval_ks), return (docs_for_llm, ranked_list).
-        docs_for_llm = first retrieval_topk (for prompt); ranked_list = [(doc, score), ...] for evaluation.
-        For other methods: return (search_docs, None).
-        """
-        if getattr(self.args, 'generation_method', None) != 'deep_research':
-            docs = self.retriever.search(query, qid=qid)
-            return docs, None
-        eval_k = max(self.args.retrieval_eval_ks) if getattr(self.args, 'retrieval_eval_ks', None) else 1000
-        topk = getattr(self.args, 'retrieval_topk', 3)
-        docs, scores = self.retriever.search(query, num=eval_k, return_score=True, qid=qid)
-        if not docs:
-            return [], []
-        ranked_list = list(zip(docs, scores))
-        docs_for_llm = docs[:topk]
-        return docs_for_llm, ranked_list 
-    
-    def get_think(self, text):
-        pattern = re.compile(r"<think>(.*?)</think>", re.DOTALL)
-        matches = pattern.findall(text)
-        return matches[0].strip() if matches else ""
-
-    def get_query(self, text):
-        pattern = re.compile(r"<search>(.*?)</search>", re.DOTALL)
-        matches = pattern.findall(text)
-        return matches[0] if matches else None
-
-    def get_answer(self, text):
-        pattern = re.compile(r"<answer>(.*?)</answer>", re.DOTALL)
-        matches = pattern.findall(text)
-        return matches[0] if matches else None
-
-    class SingleRetrieval(BasicRAG):
+class SingleRetrieval(BasicRAG):
     def __init__(self, device, args):
         super().__init__(device, args)
         self.user_prompt_template = "<information>{documents}</information>\n\nQuestion: {user_query}"
@@ -797,80 +643,3 @@ class BasicRAG:
         ]
         
         return reasoning_path, prediction
-
-    class LLMGenerator_hf_local:
-    def __init__(self, generation_model, generation_tokenizer, device, args):
-        self.generator = generation_model
-        self.tokenizer = generation_tokenizer
-        self.device = device
-        self.args = args
-        
-        # ReSearch, SearchR1, StepSearch
-        self.curr_eos = [151645, 151643] # for Qwen2.5 series models
-        rar_sequences = ["</search>", " </search>", "</search>\n", " </search>\n", "</search>\n\n", " </search>\n\n"]
-        rar_answer_sequences = ["</answer>", " </answer>", "</answer>\n", " </answer>\n", "</answer>\n\n", " </answer>\n\n"]
-        self.rar_stopping_criteria = transformers.StoppingCriteriaList([StopOnSequence(rar_sequences, self.tokenizer)])
-        self.rar_answer_stopping_criteria = transformers.StoppingCriteriaList([StopOnSequence(rar_answer_sequences, self.tokenizer)])
-    
-        # SearchO1
-        searcho1_sequences = ["<|end_search_query|>", " <|end_search_query|>", "<|end_search_query|>\n", " <|end_search_query|>\n", "<|end_search_query|>\n\n", " <|end_search_query|>\n\n"]
-        searcho1_res_sequences = ["<|end_search_result|>", " <|end_search_result|>", "<|end_search_result|>\n", " <|end_search_result|>\n", "<|end_search_result|>\n\n", " <|end_search_result|>\n\n"]
-        self.searcho1_stopping_criteria = transformers.StoppingCriteriaList([StopOnSequence(searcho1_sequences, self.tokenizer)])
-
-        # SelfAsk
-        selfask_sequences = ["Context:", "#", "Intermediate answer:" , "Intermediate answer: ", "\nIntermediate answer:"]
-        self.selfask_stopping_criteria = transformers.StoppingCriteriaList([StopOnSequence(selfask_sequences, self.tokenizer)])
-    
-    
-    def generate(
-        self,
-        messages,
-        stopping_criteria=None,
-        max_new_tokens=1024,
-        do_sample=True,
-        temperature=0.7,
-    ):
-        if self.tokenizer.chat_template:
-            input_prompt = self.tokenizer.apply_chat_template(
-                messages,
-                add_generation_prompt=True,
-                tokenize=False
-            )
-        
-        input_ids = self.tokenizer.encode(input_prompt, return_tensors='pt').to(self.device)
-        attention_mask = torch.ones_like(input_ids)
-        outputs = self.generator.generate(
-            input_ids,
-            attention_mask=attention_mask,
-            max_new_tokens=max_new_tokens,
-            stopping_criteria=stopping_criteria,
-            pad_token_id=self.tokenizer.eos_token_id,
-            do_sample=do_sample,
-            temperature=temperature
-        )
-        output_ = outputs[0]
-        generated_tokens = output_[input_ids.shape[1]:]
-        output_text = self.tokenizer.decode(generated_tokens, skip_special_tokens=True)
-        
-        return output_text, output_
-    
-class StopOnSequence(transformers.StoppingCriteria):
-    def __init__(self, target_sequences, tokenizer):
-        # Encode the string so we have the exact token-IDs pattern
-        self.target_ids = [tokenizer.encode(target_sequence, add_special_tokens=False) for target_sequence in target_sequences]
-        self.target_lengths = [len(target_id) for target_id in self.target_ids]
-        self._tokenizer = tokenizer
-
-    def __call__(self, input_ids, scores, **kwargs):
-        # Make sure the target IDs are on the same device
-        targets = [torch.as_tensor(target_id, device=input_ids.device) for target_id in self.target_ids]
-
-        if input_ids.shape[1] < min(self.target_lengths):
-            return False
-
-        # Compare the tail of input_ids with our target_ids
-        for i, target in enumerate(targets):
-            if torch.equal(input_ids[0, -self.target_lengths[i]:], target):
-                return True
-
-        return False
