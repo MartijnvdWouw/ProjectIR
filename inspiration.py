@@ -5,6 +5,8 @@ import json
 import re
 import transformers
 import torch
+import numpy as np
+from typing import List, Dict, Any, Set
 
 class BaseRetriever:
     def __init__(self, config):
@@ -79,11 +81,6 @@ You can search as many times as your want.
 If you find no further external knowledge needed, you can directly provide the answer inside <answer> and </answer>, without detailed illustrations. For example, <answer> Beijing </answer>. Question: {question}\n"""
 # SYSTEM_PROMPT_NO_RETRIEVAL = 'Answer the given question. You must conduct reasoning inside <think> and </think>. Then you must provide the answer inside <answer> and </answer>. Provide only SHORT form answers, NOT complete sentence, without any additional text or explanation.'
 SYSTEM_PROMPT_SINGLE_RETRIEVAL = 'You are tasked to answer the given question. To do this, first you MUST conduct reasoning inside <think> and </think>. Then you MUST provide the answer inside <answer> and </answer>. The retrieved information is inserted into <information> </information>. Provide only SHORT form answers, NOT complete sentence, without any additional text or explanation.'
-
-
-
-import numpy as np
-from typing import List, Dict, Any, Set
 
 
 def extract_entity_id(passage_id: str) -> str:
