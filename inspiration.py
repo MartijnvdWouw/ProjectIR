@@ -425,16 +425,15 @@ def load_qrels(qrel_file_path: str) -> Dict[str, List[str]]:
     qrels = {}
     with open(qrel_file_path, 'r', encoding='utf-8') as f:
         for line in f:
-            parts = line.strip().split()
-            if len(parts) >= 4:
-                query_id = parts[0]
-                passage_id = parts[2]
-                relevance = int(parts[3])
-                
-                if relevance > 0:
-                    if query_id not in qrels:
-                        qrels[query_id] = []
-                    qrels[query_id].append(passage_id)
+            qrel = json.loads(line)
+            relevance = qrel['relevance']
+            passage_id = qrel['doc_id']
+            query_id = qrel['query_id']
+
+            if relevance > 0:
+                if query_id not in qrels:
+                    qrels[query_id] = []
+                qrels[query_id].append(passage_id)
     
     return qrels
 
