@@ -279,6 +279,7 @@ args = SimpleNamespace(
     qrel_file="?",#TODO qrels,
     dataset_file="?",#TODO queries
     output_file="?",#TODO output
-    metrics_file="?"#TODO metrics
+    metrics_file="?",#TODO metrics
+    limit = 1
 )
 run_generation_evaluation(args)
