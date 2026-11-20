@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from inspiration import SingleRetrieval, clean_gold_for_numeric, clean_prediction_for_numeric, load_qrels, soft_exact_match
 
 def load_dataset(dataset_file):
@@ -104,8 +105,6 @@ def run_generation_evaluation(args):
     print("=" * 70)
     print("GENERATION EVALUATION PIPELINE")
     print("=" * 70)
-    print(f"Dataset:     {args.dataset_name}")
-    print(f"Subset:      {args.subset_name}")
 
     # Load qrels when using oracle retriever or for deep_research retrieval evaluation
     if not Path(args.qrel_file).exists():
@@ -156,7 +155,7 @@ def run_generation_evaluation(args):
         worker_count = 0
 
     
-    model = SingleRetrieval([0, 1], args)
+    model = SingleRetrieval(args.device, args)
     print("\n=== Starting Evaluation ===")
     new_queries_processed = 0
     n_single = len(filtered_dataset_items)
@@ -273,5 +272,13 @@ def _get_passage_id(doc):
         return str(doc['title']).strip()
     raise KeyError("Retrieved doc has no id field. Keys: %s" % list(doc.keys()))
 
-# args = {}
-# run_generation_evaluation(args)
+args = SimpleNamespace(
+    model_name_or_path="/vol/csedu-nobackup/course/I00041_informationretrieval/shared/SearchR1-nq_hotpotqa_train-qwen2.5-7b-it-em-grpo-v0.3",
+    retrieval_topk=3,
+    device="cuda:0",#TODO check
+    qrel_file="?",#TODO qrels,
+    dataset_file="?",#TODO queries
+    output_file="?",#TODO output
+    metrics_file="?"#TODO metrics
+)
+run_generation_evaluation(args)
