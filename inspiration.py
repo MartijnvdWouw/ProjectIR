@@ -777,16 +777,16 @@ class SingleRetrieval(BasicRAG):
         return reasoning_path, prediction
 
 
-from types import SimpleNamespace
+# from types import SimpleNamespace
 
-if __name__ == "__main__":
-    args = SimpleNamespace(
-        model_name_or_path="/vol/csedu-nobackup/course/I00041_informationretrieval/shared/SearchR1-nq_hotpotqa_train-qwen2.5-7b-it-em-grpo-v0.3",
-        retrieval_topk=3,
-    )
-    rag = SingleRetrieval("cuda:0", args)
-    question = "How many German comedy films about emotions have a stated duration?"
-    path, prediction = rag.inference(question)
-    print("Retrieved:", [d["id"] for d in path[0]["docs"]])
-    print("Think:", path[1]["think"])
-    print("Prediction:", prediction)
+# if __name__ == "__main__":
+#     args = SimpleNamespace(
+#         model_name_or_path="/vol/csedu-nobackup/course/I00041_informationretrieval/shared/SearchR1-nq_hotpotqa_train-qwen2.5-7b-it-em-grpo-v0.3",
+#         retrieval_topk=3,
+#     )
+#     rag = SingleRetrieval("cuda:0", args)
+#     question = "How many German comedy films about emotions have a stated duration?"
+#     path, prediction = rag.inference(question)
+#     print("Retrieved:", [d["id"] for d in path[0]["docs"]])
+#     print("Think:", path[1]["think"])
+#     print("Prediction:", prediction)
