@@ -1,5 +1,7 @@
 from pathlib import Path
+import time
 from pyserini.search.lucene import LuceneSearcher
+import requests
 from sentence_transformers.cross_encoder import CrossEncoder
 import json
 import re
@@ -8,6 +10,8 @@ import torch
 import numpy as np
 import math
 from typing import List, Dict, Any, Set
+import subprocess
+import atexit
 
 class BaseRetriever:
     def __init__(self, config):
@@ -16,14 +20,14 @@ class BaseRetriever:
         self.index_path = Path("/vol/csedu-nobackup/course/I00041_informationretrieval/users/ableckmann/indexes/lucene-index-wiki2-large") #Path("/vol/csedu-nobackup/course/I00041_informationretrieval/users/ableckmann/indexes/lucene-index-wiki2-large") 
         self.retrieval_model_path = "cross-encoder/ms-marco-MiniLM-L6-v2"
 
-    def _search(self, query: str, num: int = None, return_score: bool = False, qid: str = None):
+    def _search(self, query: str, num: int = None, return_score: bool = False, qid: str = None, context = None):
         raise NotImplementedError
 
     def _batch_search(self, query_list: List[str], num: int = None, return_score: bool = False):
         raise NotImplementedError
 
-    def search(self, query: str, num: int = None, return_score: bool = False, qid: str = None):
-        return self._search(query, num, return_score, qid)
+    def search(self, query: str, num: int = None, return_score: bool = False, qid: str = None, context = None):
+        return self._search(query, num, return_score, qid, context)
 
     def batch_search(self, query_list: List[str], num: int = None, return_score: bool = False):
         return self._batch_search(query_list, num, return_score)
@@ -51,7 +55,7 @@ class RerankRetriever(BaseRetriever):
         scores, sorted_contents = zip(*reranked_docs)
         return list(sorted_contents), list(scores)
 
-    def _search(self, query: str, num: int = None, return_score: bool = False, qid: str = None):
+    def _search(self, query: str, num: int = None, return_score: bool = False, qid: str = None, context = None):
         first_stage_num = 1000
         if num is None:
             num = self.topk
@@ -74,6 +78,80 @@ class RerankRetriever(BaseRetriever):
 
     def _batch_search(self, query_list: List[str], num: int = None, return_score: bool = False):
         pass
+
+class ElephantServer():
+    def __init__(self, config):
+        self.default_port = 20000
+        self.port = self.default_port + int(config.slurm_job_id) % self.default_port
+        self.model = config.elephant_path
+        self.server_bin = config.llama_server_path
+        self.log = config.elephant_log
+        self.url = f"http://127.0.0.1:{self.port}"
+        atexit.register(self.terminate)
+
+    def start(self):
+        with open(self.log, "w", encoding="utf-8") as log:
+            process = subprocess.Popen(
+                [self.server_bin, "-m", self.model, "-ngl", "99", "-c", "16384", "-fa", "on", "--jinja",
+                "--host", "127.0.0.1", "--port", str(self.port)],
+                stdout=log, stderr=subprocess.STDOUT)
+
+            while True:
+                if process.poll() is not None:
+                    raise RuntimeError(f"llama-server exited, see {self.log}:\n" + log.read()[-3000:])
+                try:
+                    if requests.get(f"{self.url}/health", timeout=2).status_code == 200:
+                        break
+                except requests.ConnectionError:
+                    pass
+                time.sleep(5)
+            if "decision model type" not in log.read():
+                print("WARNING: no decision metadata in log (llama.cpp too old?)")
+
+        self.process = process
+
+    def terminate(self):
+        if self.process is not None:
+            self.process.terminate()
+            self.process.wait()
+
+    def decide(self, state, questions):
+        response = requests.post(f"{self.url}/v1/systemone", json={"state": state, "questions": questions}, timeout=300)
+        response.raise_for_status()
+        return response.json()
+
+class ElephantRetriever(BaseRetriever):
+    def __init__(self, config):
+        super().__init__(config)
+        self.server = ElephantServer(config)
+        self.type = config.elephant_retriever_type
+        self.server.start()
+
+    def _search_type_judge_relevancy(self, query: str, num: int = None, return_score: bool = False, qid: str = None, context=None):
+        #TODO judgement logic
+        
+        #Below is elephant calling framework
+        state = {} #TODO
+        questions = {} #TODO
+        self.server.decide(state, questions)
+        return
+
+    def _search(self, query: str, num: int = None, return_score: bool = False, qid: str = None, context=None):
+        match(self.type):
+            case ElephantTypes.JUDGE_RELEVANCY:
+                return self._search_type_judge_relevancy(query, num, return_score, qid, context)
+            case _:
+                raise RuntimeError(f"Unknown ElephantRetriever type: {self.type}")
+    
+
+    def _batch_search(self, query_list: List[str], num: int = None, return_score: bool = False):
+        pass
+
+class ElephantTypes():
+    JUDGE_RELEVANCY = "JUDGE_RELEVANCY"
+
+class ElephantPrompts():
+    JUDGE_RELEVANCY_PROMPT = "TODO"
 
 
 PROMPT_SEARCHR1 = """Answer the given question.
