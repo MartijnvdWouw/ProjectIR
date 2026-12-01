@@ -744,18 +744,18 @@ class BasicRAG:
     def get_unique_docs(self, docs_lst:list):
         return list({doc['id']: doc for doc in docs_lst}.values())
 
-    def _search_for_step(self, query, qid=None):
+    def _search_for_step(self, query, qid=None, context = None):
         """
         For deep_research: retrieve up to max(retrieval_eval_ks), return (docs_for_llm, ranked_list).
         docs_for_llm = first retrieval_topk (for prompt); ranked_list = [(doc, score), ...] for evaluation.
         For other methods: return (search_docs, None).
         """
         if getattr(self.args, 'generation_method', None) != 'deep_research':
-            docs = self.retriever.search(query, qid=qid)
+            docs = self.retriever.search(query, qid=qid, context=context)
             return docs, None
         eval_k = max(self.args.retrieval_eval_ks) if getattr(self.args, 'retrieval_eval_ks', None) else 1000
         topk = getattr(self.args, 'retrieval_topk', 3)
-        docs, scores = self.retriever.search(query, num=eval_k, return_score=True, qid=qid)
+        docs, scores = self.retriever.search(query, num=eval_k, return_score=True, qid=qid, context=context)
         if not docs:
             return [], []
         ranked_list = list(zip(docs, scores))
@@ -798,7 +798,7 @@ class SearchR1_Model(BasicRAG):
         
             tmp_query = self.get_query(output_text)
             if tmp_query:
-                search_docs, ranked_list = self._search_for_step(tmp_query, qid=qid)
+                search_docs, ranked_list = self._search_for_step(tmp_query, qid=qid, context=reasoning_path)
                 search_results = passages2string(search_docs)
             else:
                 search_docs, ranked_list, search_results = [], None, ''
