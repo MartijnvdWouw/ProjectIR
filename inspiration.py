@@ -39,7 +39,7 @@ class RerankRetriever(BaseRetriever):
         self.max_process_num = 8
         
         # Second-stage
-        self.cross_encoder = CrossEncoder(self.retrieval_model_path, device="cuda:1")    
+        self.cross_encoder = CrossEncoder(self.retrieval_model_path, device=getattr(config, 'reranker_device', 'cuda:1') )   
 
     def set_topk(self, new_k):
         self.topk = new_k
@@ -81,12 +81,20 @@ You must conduct reasoning inside <think> and </think> first every time you get 
 After reasoning, if you find you lack some knowledge, you can call a search engine by <search> query </search> and it will return the top searched results between <information> and </information>.
 You can search as many times as your want.
 If you find no further external knowledge needed, you can directly provide the answer inside <answer> and </answer>, without detailed illustrations. For example, <answer> Beijing </answer>. Question: {question}\n"""
+# If you cannot find the exact value, give your best numeric estimate. The answer must be a number."""
+
 # SYSTEM_PROMPT_NO_RETRIEVAL = 'Answer the given question. You must conduct reasoning inside <think> and </think>. Then you must provide the answer inside <answer> and </answer>. Provide only SHORT form answers, NOT complete sentence, without any additional text or explanation.'
+# SYSTEM_PROMPT_SINGLE_RETRIEVAL = """You are tasked to answer the given question. To do this, first you MUST conduct reasoning inside <think> and </think>. 
+# Then you MUST provide the answer inside <answer> and </answer>. 
+# The retrieved information is inserted into <information> </information>. 
+# Provide only SHORT form answers, NOT complete sentence, without any additional text or explanation.
+# If you cannot find the exact value, give your best numeric estimate. The answer must be a number."""
 SYSTEM_PROMPT_SINGLE_RETRIEVAL = 'You are tasked to answer the given question. To do this, first you MUST conduct reasoning inside <think> and </think>. Then you MUST provide the answer inside <answer> and </answer>. The retrieved information is inserted into <information> </information>. Provide only SHORT form answers, NOT complete sentence, without any additional text or explanation.'
 
-
-
-
+NUMERIC_HINT = (
+    "\nThe final answer must be a single number. If you cannot find the exact value, "
+    "give your best numeric estimate inside <answer> and </answer>."
+)   
 
 
 def extract_entity_id(passage_id: str) -> str:
@@ -628,7 +636,9 @@ class LLMGenerator_hf_local:
                 add_generation_prompt=True,
                 tokenize=False
             )
-        
+        else:
+            input_prompt = "\n".join(m["content"] for m in messages)
+
         input_ids = self.tokenizer.encode(input_prompt, return_tensors='pt').to(self.device)
         attention_mask = torch.ones_like(input_ids)
         outputs = self.generator.generate(
@@ -643,23 +653,101 @@ class LLMGenerator_hf_local:
         output_ = outputs[0]
         generated_tokens = output_[input_ids.shape[1]:]
         output_text = self.tokenizer.decode(generated_tokens, skip_special_tokens=True)
-        
+
         return output_text, output_
+    
+    
+class LLMGenerator_vllm:
+    def __init__(self, device, args):
+        from vllm import LLM, SamplingParams
+        from transformers import GenerationConfig
+        
+        self.SamplingParams = SamplingParams
+        self.device = device
+        self.args = args
+        
+        tp = getattr(args, 'tensor_parallel_size', 1)
+        four_bit = getattr(args, 'quantization', None) == '4bit'
+        self.max_model_len = getattr(args, 'max_model_len', 8192 if four_bit else 4096)
+        
+        
+        kw = dict(
+            model=args.model_name_or_path,
+            dtype="float16",
+            tensor_parallel_size=tp,
+            max_model_len=self.max_model_len,
+            gpu_memory_utilization=getattr(args, 'gpu_memory_utilization', 0.95 if tp == 1 else 0.85),
+            max_num_seqs=16,
+            enforce_eager=True,
+            disable_custom_all_reduce=True,
+        )
+        if four_bit:
+            kw.update(quantization="bitsandbytes", load_format="bitsandbytes")
+            
+        self.llm = LLM(**kw)
+        self.tokenizer = self.llm.get_tokenizer()
+        try:
+            gc = GenerationConfig.from_pretrained(args.model_name_or_path)
+        except OSError:
+            gc = GenerationConfig()
+        self.sampling_defaults = dict(top_p=getattr(args, 'top_p', 0.9))  
+        print("Sampling as in paper:", self.sampling_defaults)
+        
+        # ReSearch, SearchR1, StepSearch
+        self.curr_eos = [151645, 151643] # for Qwen2.5 series models
+        self.rar_stopping_criteria = ["</search>", " </search>", "</search>\n", " </search>\n", "</search>\n\n", " </search>\n\n"]
+        self.rar_answer_stopping_criteria = ["</answer>", " </answer>", "</answer>\n", " </answer>\n", "</answer>\n\n", " </answer>\n\n"]
+
+    def generate(
+        self,
+        messages,
+        stopping_criteria=None,
+        max_new_tokens=1024,
+        do_sample=True,
+        temperature=0.7,
+    ):
+        if self.tokenizer.chat_template:
+            input_prompt = self.tokenizer.apply_chat_template(
+                messages,
+                add_generation_prompt=True,
+                tokenize=False
+            )
+        else:
+            input_prompt = "\n".join(m["content"] for m in messages)
+        
+        prompt_len = len(self.tokenizer.encode(input_prompt, add_special_tokens=False))
+        max_tokens = min(max_new_tokens, self.max_model_len - prompt_len)
+        if max_tokens <= 0:
+            raise ValueError(f"Prompt has {prompt_len} tokens, max_model_len is {self.max_model_len}")
+
+        sampling_params = self.SamplingParams(
+            max_tokens=max_tokens,
+            temperature=temperature if do_sample else 0.0,
+            stop=stopping_criteria,
+            include_stop_str_in_output=True,
+            **self.sampling_defaults,
+        )
+        completion = self.llm.generate([input_prompt], sampling_params, use_tqdm=False)[0].outputs[0]
+        print(f"prompt={prompt_len} finish={completion.finish_reason} stop={completion.stop_reason!r} ntok={len(completion.token_ids)}")
+        return completion.text, torch.tensor(list(completion.token_ids))
     
 
 class BasicRAG:
     def __init__(self, device, args):
         self.args = args
-        
-        backbone_model = transformers.AutoModelForCausalLM.from_pretrained(
-            args.model_name_or_path,
-            dtype=torch.bfloat16,
-            device_map="auto",
-            max_memory={0: "8GiB", 1: "9GiB"},   # keep ~2 GiB free on each 11 GB card
-        ).eval()
-        backbone_tokenizer = transformers.AutoTokenizer.from_pretrained(args.model_name_or_path)
-        self.generator = LLMGenerator_hf_local(backbone_model, backbone_tokenizer, device, args)
-        
+
+        if getattr(args, 'backend', 'vllm') == 'vllm':
+            self.generator = LLMGenerator_vllm(device, args)
+        else:
+            backbone_model = transformers.AutoModelForCausalLM.from_pretrained(
+                args.model_name_or_path,
+                torch_dtype=torch.float16,
+                device_map="auto",
+                max_memory={0: "8.5GiB", 1: "8.5GiB"},
+            ).eval()
+            backbone_tokenizer = transformers.AutoTokenizer.from_pretrained(args.model_name_or_path)
+            self.generator = LLMGenerator_hf_local(backbone_model, backbone_tokenizer, device, args)
+
         self.retriever = RerankRetriever(args)
 
     # --- Information Extraction Functions
@@ -685,19 +773,41 @@ class BasicRAG:
         return docs_for_llm, ranked_list 
     
     def get_think(self, text):
-        pattern = re.compile(r"<think>(.*?)</think>", re.DOTALL)
-        matches = pattern.findall(text)
-        return matches[0].strip() if matches else ""
-
-    def get_query(self, text):
-        pattern = re.compile(r"<search>(.*?)</search>", re.DOTALL)
-        matches = pattern.findall(text)
-        return matches[0] if matches else None
+        m = re.findall(r"<think>(.*?)</think>", text, re.DOTALL)
+        if m:
+            return m[0].strip()
+        m = re.search(r"<think>(.*)$", text, re.DOTALL)
+        return m.group(1).strip() if m else ""
 
     def get_answer(self, text):
-        pattern = re.compile(r"<answer>(.*?)</answer>", re.DOTALL)
-        matches = pattern.findall(text)
-        return matches[0] if matches else None
+        m = re.findall(r"<answer>(.*?)</answer>", text, re.DOTALL)
+        if m:
+            return m[-1].strip()
+        m = re.search(r"<answer>(.*)$", text, re.DOTALL)
+        if m:
+            return m.group(1).strip()
+        tail = text.rsplit("</think>", 1)[-1]           
+        m = re.search(r"answer\W*(.*?)(?:</answer>|$)", tail, re.DOTALL | re.IGNORECASE)
+        if m and m.group(1).strip():
+            print("   [repaired malformed <answer> tag]")
+            return m.group(1).strip()
+        return ""
+
+    def get_query(self, text):
+        m = re.findall(r"<search>(.*?)</search>", text, re.DOTALL)
+        if m:
+            return m[0]
+        m = re.findall(r"(?<!/)search>(.*?)</search>", text, re.DOTALL)  
+        if m:
+            print("   [repaired malformed <search> tag]")
+            return m[0]
+        return None
+
+    # def get_answer(self, text):
+    #     pattern = re.compile(r"<answer>(.*?)</answer>", re.DOTALL)
+    #     matches = pattern.findall(text)
+    #     return matches[0] if matches else None
+
 
 class SearchR1_Model(BasicRAG):
     def __init__(self, device, args):
@@ -709,21 +819,26 @@ class SearchR1_Model(BasicRAG):
         messages = [{"role": "user", "content": input_prompt}]
         
         reasoning_path = []
+        output_text = ""
         for step_idx in range(self.args.max_iter):
-            output_text, output_ = self.generator.generate(
-                messages,
-                self.generator.rar_stopping_criteria,
-                temperature=generation_temp
-            )
-            if output_[-1].item() in self.generator.curr_eos:
+            try: 
+                output_text, output_ = self.generator.generate(
+                    messages,
+                    self.generator.rar_stopping_criteria,
+                    temperature=generation_temp
+                )
+            except ValueError as e:
+                print(f"[{qid}] context full at step {step_idx}: {e}")
                 break
+
+            print(f"[{qid}] step {step_idx} RAW: {output_text!r}")
         
             tmp_query = self.get_query(output_text)
-            if tmp_query:
-                search_docs, ranked_list = self._search_for_step(tmp_query, qid=qid)
-                search_results = passages2string(search_docs)
-            else:
-                search_docs, ranked_list, search_results = [], None, ''
+            if tmp_query is None:
+                break
+            search_docs, ranked_list = self._search_for_step(tmp_query.strip(), qid=qid)
+            search_results = passages2string(search_docs)
+            
             step_entry = {'think': self.get_think(output_text), 'search_query': tmp_query, 'docs': search_docs}
             if ranked_list is not None:
                 step_entry['ranked_list'] = ranked_list
@@ -752,6 +867,87 @@ def passages2string(retrieval_result):
         format_reference += f"Doc {idx+1} (Title: {title}) {text}\n"
     return format_reference
 
+# class SingleRetrieval(BasicRAG):
+#     MAX_PROMPT_TOKENS = 3500   # lower this if you still hit OOM
+#     MAX_DOC_CHARS = 700        # per-document truncation
+
+#     def __init__(self, device, args):
+#         super().__init__(device, args)
+
+#     # ---- helpers -------------------------------------------------------
+#     def _truncate_docs(self, docs, max_chars=None):
+#         max_chars = max_chars or self.MAX_DOC_CHARS
+#         out = []
+#         for d in docs:
+#             d = dict(d)
+#             d['contents'] = d['contents'][:max_chars]
+#             out.append(d)
+#         return out
+
+#     def _n_tokens(self, text):
+#         return len(self.generator.tokenizer.encode(text))
+
+#     def _info_block(self, docs, max_chars=None):
+#         return f"<information>{passages2string(self._truncate_docs(docs, max_chars))}</information>\n\n"
+
+#     # ---- main loop -----------------------------------------------------
+#     def inference(self, question, generation_temp=0.7, qid=None, max_iter=4):
+#         base = PROMPT_SEARCHR1.format(question=question) + NUMERIC_HINT
+
+#         search_docs = self.retriever.search(question, qid=qid)   # initial retrieval
+#         first_info = "\n\n" + self._info_block(search_docs)
+#         steps = []                      # each item: model output + its real search results
+
+#         reasoning_path = [{'think': '', 'search_query': '', 'docs': search_docs}]
+#         prediction = ""
+#         final_out = ""
+
+#         for it in range(max_iter):
+#             # build prompt; drop the oldest steps until it fits
+#             while True:
+#                 prompt = base + first_info + "".join(steps)
+#                 n_tok = self._n_tokens(prompt)
+#                 if n_tok <= self.MAX_PROMPT_TOKENS or not steps:
+#                     break
+#                 steps.pop(0)
+#             print(f"[iter {it}] prompt tokens: {n_tok}")
+
+#             out, _ = self.generator.generate(
+#                 [{"role": "user", "content": prompt}],
+#                 stopping_criteria=self.generator.rar_stopping_criteria,  # stops at </search>
+#                 max_new_tokens=512,
+#                 temperature=generation_temp,
+#             )
+#             torch.cuda.empty_cache()
+#             final_out = out
+
+#             q = self.get_query(out)
+#             reasoning_path.append({'think': self.get_think(out), 'search_query': q})
+
+#             if q is None:                       # model gave its final answer
+#                 prediction = self.get_answer(out)
+#                 break
+
+#             docs = self.retriever.search(q.strip(), qid=qid)       # REAL retrieval
+#             reasoning_path[-1]['docs'] = docs
+#             steps.append(f"{out}\n{self._info_block(docs)}")
+#         else:
+#             # ran out of iterations: force a final answer
+#             prompt = base + first_info + "".join(steps[-1:]) + \
+#                 "\nYou must give your final answer now.\n<think>"
+#             out, _ = self.generator.generate(
+#                 [{"role": "user", "content": prompt}],
+#                 stopping_criteria=self.generator.rar_answer_stopping_criteria,
+#                 max_new_tokens=256,
+#                 temperature=generation_temp,
+#             )
+#             torch.cuda.empty_cache()
+#             prediction = self.get_answer("<think>" + out)
+#             reasoning_path.append({'think': self.get_think("<think>" + out), 'search_query': None})
+
+#         reasoning_path.append({'think': '', 'prediction': prediction})
+#         return reasoning_path, prediction
+
 class SingleRetrieval(BasicRAG):
     def __init__(self, device, args):
         super().__init__(device, args)
@@ -766,7 +962,14 @@ class SingleRetrieval(BasicRAG):
                 user_query=question
             )}
         ]
-        output_text, _ = self.generator.generate(messages, temperature=generation_temp)
+        try: 
+            output_text, _ = self.generator.generate(messages, temperature=generation_temp)
+        except ValueError as e:
+            print(f"[{qid}] prompt too long: {e}")
+            output_text = ""
+            
+        print(f"[{qid}] RAW: {output_text!r}")
+        
         reasoning = self.get_think(output_text)
         prediction = self.get_answer(output_text)
         reasoning_path = [
@@ -776,7 +979,7 @@ class SingleRetrieval(BasicRAG):
         
         return reasoning_path, prediction
 
-
+    
 # from types import SimpleNamespace
 
 # if __name__ == "__main__":

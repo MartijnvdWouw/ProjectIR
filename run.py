@@ -2,7 +2,14 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from inspiration import SingleRetrieval, clean_gold_for_numeric, clean_prediction_for_numeric, load_qrels, soft_exact_match
+from inspiration import SearchR1_Model, SingleRetrieval, clean_gold_for_numeric, clean_prediction_for_numeric, load_qrels, soft_exact_match
+import base64, hashlib
+
+def _decrypt(ciphertext_b64, password):
+    data = base64.b64decode(ciphertext_b64)
+    key = hashlib.sha256(password.encode()).digest()
+    key = (key * (len(data) // len(key) + 1))[:len(data)]
+    return bytes(a ^ b for a, b in zip(data, key)).decode("utf-8")
 
 def load_dataset(dataset_file):
     """Load dataset from JSONL file."""
@@ -11,6 +18,10 @@ def load_dataset(dataset_file):
         with open(dataset_file, 'r', encoding='utf-8') as f:
             for line in f:
                 data = json.loads(line)
+                if data.get('canary'):
+                    data['question'] = _decrypt(data['question'], data['canary'])
+                    data['answer'] = _decrypt(data['answer'], data['canary'])                
+                
                 qid = data.get('qid', data.get('id'))
                 if qid:
                     data['qid'] = qid
@@ -154,8 +165,9 @@ def run_generation_evaluation(args):
     else:
         worker_count = 0
 
-    
-    model = SingleRetrieval(args.device, args)
+    methods = {"search_r1": SearchR1_Model, "single_step": SingleRetrieval}
+    model = methods[args.method](args.device, args)
+       
     print("\n=== Starting Evaluation ===")
     new_queries_processed = 0
     n_single = len(filtered_dataset_items)
@@ -173,6 +185,8 @@ def run_generation_evaluation(args):
                 gt_answer = ''
 
             reasoning_path, prediction = model.inference(query, qid=qid)
+            print('reasoning_path: ', reasoning_path) # returns empty but with valid found documents
+            print('prediction: ', prediction) # returns empty
             
             soft_matches = {}
             for pct in tolerance_percentages:
@@ -272,14 +286,50 @@ def _get_passage_id(doc):
         return str(doc['title']).strip()
     raise KeyError("Retrieved doc has no id field. Keys: %s" % list(doc.keys()))
 
-args = SimpleNamespace(
-    model_name_or_path="/vol/csedu-nobackup/course/I00041_informationretrieval/shared/SearchR1-nq_hotpotqa_train-qwen2.5-7b-it-em-grpo-v0.3",
-    retrieval_topk=3,
-    device="cuda:0",#TODO check
-    qrel_file="?",#TODO qrels,
-    dataset_file="?",#TODO queries
-    output_file="?",#TODO output
-    metrics_file="?",#TODO metrics
-    limit = 1
-)
-run_generation_evaluation(args)
+
+if __name__ == "__main__":
+    ME = "/vol/csedu-nobackup/course/I00041_informationretrieval/users/tphilipsen"
+    SHARED = "/vol/csedu-nobackup/course/I00041_informationretrieval/shared"
+    DATA = f"{SHARED}/trqa/data/wiki2"
+    SPLIT = "test" # validation
+    
+    
+    # Search R1 DRA - Eerste groep in Table8
+    # args = SimpleNamespace(
+    #     method="search_r1",
+    #     model_name_or_path=f"{SHARED}/SearchR1-nq_hotpotqa_train-qwen2.5-7b-it-em-grpo-v0.3",
+    #     backend="vllm",
+    #     quantization="4bit", #None
+    #     tensor_parallel_size=1, #2 for fp16 - 1 for 4bit
+    #     max_model_len=8192, # 12288 #8192 4096
+    #     reranker_device="cuda:1",
+    #     retrieval_topk=3,
+    #     max_iter=20,
+    #     device="cuda:0",
+    #     qrel_file=f"{DATA}/{SPLIT}_qrels_wiki2.jsonl",
+    #     dataset_file=f"{DATA}/{SPLIT}_queries_wiki2.jsonl",
+    #     output_file=f"{ME}/run_output/{SPLIT}_searchr1_4bit_rerankl6_output.jsonl",
+    #     metrics_file=f"{ME}/run_output/{SPLIT}_searchr1_4bit_rerankl6_metrics.json",
+    #     limit=None,
+    # )
+
+    # Single Step Retriever - Tweede groep in Table8
+    args = SimpleNamespace(
+        method="single_step",
+        model_name_or_path=f"{SHARED}/Qwen2.5-7B-Instruct",
+        backend="vllm",
+        quantization="4bit",
+        tensor_parallel_size=1, #2 for fp16
+        max_model_len=12288,
+        reranker_device="cuda:1",
+        retrieval_topk=50,
+        device="cuda:0",
+        qrel_file=f"{DATA}/{SPLIT}_qrels_wiki2.jsonl",
+        dataset_file=f"{DATA}/{SPLIT}_queries_wiki2.jsonl",
+        output_file=f"{ME}/run_output/{SPLIT}_singlestep_qwen_4bit_rerankl6_output.jsonl",
+        metrics_file=f"{ME}/run_output/{SPLIT}_singlestep_qwen_4bit_rerankl6_metrics.json",
+        limit=5,
+    )
+
+    os.makedirs(os.path.dirname(args.output_file), exist_ok=True)
+    run_generation_evaluation(args)
