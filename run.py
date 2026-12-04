@@ -286,6 +286,11 @@ def _get_passage_id(doc):
         return str(doc['title']).strip()
     raise KeyError("Retrieved doc has no id field. Keys: %s" % list(doc.keys()))
 
+TPHILIPSEN = "/vol/csedu-nobackup/course/I00041_informationretrieval/users/tphilipsen"
+SERVER_BIN = f"{TPHILIPSEN}/llama.cpp/build/bin/llama-server"
+MODEL = f"{TPHILIPSEN}/elephant-1-Q8_0/elephant-1.Q8_0.gguf"
+LOG = f"{TPHILIPSEN}/elephant-server-{os.environ.get('SLURM_JOB_ID', 'local')}.log"
+
 args = SimpleNamespace(
     model_name_or_path="/vol/csedu-nobackup/course/I00041_informationretrieval/shared/SearchR1-nq_hotpotqa_train-qwen2.5-7b-it-em-grpo-v0.3",
     retrieval_topk=3,
@@ -294,6 +299,11 @@ args = SimpleNamespace(
     dataset_file="?",#TODO queries
     output_file="?",#TODO output
     metrics_file="?",#TODO metrics
-    limit = 1
+    limit = 1,
+    slurm_job_id=os.environ.get("SLURM_JOB_ID", "0"),
+    elephant_path=MODEL,
+    llama_server_path=SERVER_BIN,
+    elephant_log=LOG
+    elephant_retriever_type=ElephantTypes.JUDGE_RELEVANCY
 )
 run_generation_evaluation(args)

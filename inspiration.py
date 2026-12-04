@@ -914,7 +914,7 @@ class SearchR1_Model(BasicRAG):
             tmp_query = self.get_query(output_text)
             if tmp_query is None:
                 break
-            search_docs, ranked_list = self._search_for_step(tmp_query.strip(), qid=qid, context=reasoning_path)
+            search_docs, ranked_list = self._search_for_step(tmp_query.strip(), qid=qid, context=reasoning_path, context=reasoning_path)
             search_results = passages2string(search_docs)
             
             step_entry = {'think': self.get_think(output_text), 'search_query': tmp_query, 'docs': search_docs}
