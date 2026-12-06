@@ -2,7 +2,14 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from inspiration import SingleRetrieval, clean_gold_for_numeric, clean_prediction_for_numeric, load_qrels, soft_exact_match, ElephantTypes
+from inspiration import SearchR1_Model, SingleRetrieval, clean_gold_for_numeric, clean_prediction_for_numeric, load_qrels, soft_exact_match
+import base64, hashlib
+
+def _decrypt(ciphertext_b64, password):
+    data = base64.b64decode(ciphertext_b64)
+    key = hashlib.sha256(password.encode()).digest()
+    key = (key * (len(data) // len(key) + 1))[:len(data)]
+    return bytes(a ^ b for a, b in zip(data, key)).decode("utf-8")
 
 def load_dataset(dataset_file):
     """Load dataset from JSONL file."""
@@ -11,6 +18,10 @@ def load_dataset(dataset_file):
         with open(dataset_file, 'r', encoding='utf-8') as f:
             for line in f:
                 data = json.loads(line)
+                if data.get('canary'):
+                    data['question'] = _decrypt(data['question'], data['canary'])
+                    data['answer'] = _decrypt(data['answer'], data['canary'])                
+                
                 qid = data.get('qid', data.get('id'))
                 if qid:
                     data['qid'] = qid
@@ -154,8 +165,9 @@ def run_generation_evaluation(args):
     else:
         worker_count = 0
 
-    
-    model = SingleRetrieval(args.device, args)
+    methods = {"search_r1": SearchR1_Model, "single_step": SingleRetrieval}
+    model = methods[args.method](args.device, args)
+       
     print("\n=== Starting Evaluation ===")
     new_queries_processed = 0
     n_single = len(filtered_dataset_items)
@@ -173,6 +185,8 @@ def run_generation_evaluation(args):
                 gt_answer = ''
 
             reasoning_path, prediction = model.inference(query, qid=qid)
+            print('reasoning_path: ', reasoning_path) # returns empty but with valid found documents
+            print('prediction: ', prediction) # returns empty
             
             soft_matches = {}
             for pct in tolerance_percentages:
