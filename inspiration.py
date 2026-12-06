@@ -105,7 +105,9 @@ class ElephantServer():
                 except requests.ConnectionError:
                     pass
                 time.sleep(5)
-            if "decision model type" not in log.read():
+
+        with open(self.log, "r", encoding="utf-8") as f:
+            if "decision model type" not in f.read():
                 print("WARNING: no decision metadata in log (llama.cpp too old?)")
 
         self.process = process
@@ -875,7 +877,7 @@ class BasicRAG:
             backbone_tokenizer = transformers.AutoTokenizer.from_pretrained(args.model_name_or_path)
             self.generator = LLMGenerator_hf_local(backbone_model, backbone_tokenizer, device, args)
 
-        self.retriever = RerankRetriever(args)
+        self.retriever = ElephantRetriever(args)
 
     # --- Information Extraction Functions
     def get_unique_docs(self, docs_lst:list):

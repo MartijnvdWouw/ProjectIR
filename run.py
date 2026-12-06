@@ -337,6 +337,7 @@ if __name__ == "__main__":
     LOG = f"{TPHILIPSEN}/elephant-server-{os.environ.get('SLURM_JOB_ID', 'local')}.log"
 
     args = SimpleNamespace(
+        method="search_r1",
         model_name_or_path=f"{SHARED}/SearchR1-nq_hotpotqa_train-qwen2.5-7b-it-em-grpo-v0.3",
         backend="vllm",
         quantization="4bit", #None
