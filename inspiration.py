@@ -123,18 +123,57 @@ class ElephantServer():
 class ElephantRetriever(BaseRetriever):
     def __init__(self, config):
         super().__init__(config)
+        # First-stage
+        self.searcher = LuceneSearcher(str(self.index_path))
+        self.searcher.set_bm25(k1=0.9, b=0.4)
+
+        self.max_process_num = 8
+        
+        # Second-stage
+        self.cross_encoder = CrossEncoder(self.retrieval_model_path, device=getattr(config, 'reranker_device', 'cuda:1') )
+
+        # Elephant
         self.server = ElephantServer(config)
         self.type = config.elephant_retriever_type
         self.server.start()
 
+    def _search_bm25(self, query):
+        first_stage_num = 1000
+        hits = self.searcher.search(query, first_stage_num)
+        return hits[:first_stage_num]
+
+    def _rerank_documents(self, query, bm25_hits):
+        all_contents = [json.loads(self.searcher.doc(hit.docid).raw()) for hit in bm25_hits]
+        if len(all_contents) == 0:
+            return ([], [])
+
+        query_doc_pairs = [(query, doc['contents']) for doc in all_contents]
+        scores = self.cross_encoder.predict(query_doc_pairs)        
+        reranked_docs = sorted(zip(scores, all_contents), key=lambda x: x[0], reverse=True)
+        scores, sorted_contents = zip(*reranked_docs)
+        return (list(sorted_contents), list(scores))
+
     def _search_type_judge_relevancy(self, query: str, num: int = None, return_score: bool = False, qid: str = None, context=None):
-        #TODO judgement logic
-        
-        #Below is elephant calling framework
-        state = {} #TODO
-        questions = {} #TODO
-        self.server.decide(state, questions)
-        return
+        hits = self._search_bm25(query)
+        mini_lm_result = self._rerank_documents(query, hits)
+
+        result = []
+
+        for (contents, score) in mini_lm_result:
+            #Below is elephant calling framework
+            state = {} #TODO
+            questions = {} #TODO
+            self.server.decide(state, questions)
+
+            is_relevant = True
+
+            if is_relevant:
+                result.append((contents, score))
+
+            if len(result) >= self.topk:
+                break
+
+        return result[:self.topk] if return_score else [pair[0] for pair in result[:self.topk]]
 
     def _search(self, query: str, num: int = None, return_score: bool = False, qid: str = None, context=None):
         match(self.type):
