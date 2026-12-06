@@ -343,7 +343,8 @@ if __name__ == "__main__":
         quantization="4bit", #None
         tensor_parallel_size=1, #2 for fp16 - 1 for 4bit
         max_model_len=8192, # 12288 #8192 4096
-        reranker_device="cuda:1",
+        reranker_device="cuda:0",
+        gpu_memory_utilization=0.80,
         retrieval_topk=3,
         max_iter=20,
         device="cuda:0",

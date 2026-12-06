@@ -12,6 +12,7 @@ import math
 from typing import List, Dict, Any, Set
 import subprocess
 import atexit
+import os
 
 class BaseRetriever:
     def __init__(self, config):
@@ -90,6 +91,10 @@ class ElephantServer():
         atexit.register(self.terminate)
 
     def start(self):
+        env = os.environ.copy()
+        gpus = env.get("CUDA_VISIBLE_DEVICES", "0,1").split(",")
+        env["CUDA_VISIBLE_DEVICES"] = gpus[-1]
+
         with open(self.log, "w", encoding="utf-8") as log:
             process = subprocess.Popen(
                 [self.server_bin, "-m", self.model, "-ngl", "99", "-c", "16384", "-fa", "on", "--jinja",
@@ -161,9 +166,10 @@ class ElephantRetriever(BaseRetriever):
 
         result = []
 
-        for (contents, score) in mini_lm_result:
-            state = {"context": context, "query": query, "document": contents, "retriever_relevancy_score": score}
+        for (contents, score) in zip(*mini_lm_result):
+            state = {"context": context, "query": query, "document": contents, "retriever_relevancy_score": float(score)}
             question = ElephantPrompts.JUDGE_RELEVANCY_PROMPT
+            print(state,question)
             response = self.server.decide(state, question)
             print(response)
 
