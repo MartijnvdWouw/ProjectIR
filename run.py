@@ -2,7 +2,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from inspiration import SearchR1_Model, SingleRetrieval, clean_gold_for_numeric, clean_prediction_for_numeric, load_qrels, soft_exact_match
+from inspiration import ElephantTypes, SearchR1_Model, SingleRetrieval, clean_gold_for_numeric, clean_prediction_for_numeric, load_qrels, soft_exact_match
 import base64, hashlib
 
 def _decrypt(ciphertext_b64, password):
@@ -314,21 +314,48 @@ if __name__ == "__main__":
     # )
 
     # Single Step Retriever - Tweede groep in Table8
+    # args = SimpleNamespace(
+    #     method="single_step",
+    #     model_name_or_path=f"{SHARED}/Qwen2.5-7B-Instruct",
+    #     backend="vllm",
+    #     quantization="4bit",
+    #     tensor_parallel_size=1, #2 for fp16
+    #     max_model_len=12288,
+    #     reranker_device="cuda:1",
+    #     retrieval_topk=50,
+    #     device="cuda:0",
+    #     qrel_file=f"{DATA}/{SPLIT}_qrels_wiki2.jsonl",
+    #     dataset_file=f"{DATA}/{SPLIT}_queries_wiki2.jsonl",
+    #     output_file=f"{ME}/run_output/{SPLIT}_singlestep_qwen_4bit_rerankl6_output.jsonl",
+    #     metrics_file=f"{ME}/run_output/{SPLIT}_singlestep_qwen_4bit_rerankl6_metrics.json",
+    #     limit=5,
+    # )
+
+    TPHILIPSEN = "/vol/csedu-nobackup/course/I00041_informationretrieval/users/tphilipsen"
+    SERVER_BIN = f"{TPHILIPSEN}/llama.cpp/build/bin/llama-server"
+    MODEL = f"{TPHILIPSEN}/elephant-1-Q8_0/elephant-1.Q8_0.gguf"
+    LOG = f"{TPHILIPSEN}/elephant-server-{os.environ.get('SLURM_JOB_ID', 'local')}.log"
+
     args = SimpleNamespace(
-        method="single_step",
-        model_name_or_path=f"{SHARED}/Qwen2.5-7B-Instruct",
+        model_name_or_path=f"{SHARED}/SearchR1-nq_hotpotqa_train-qwen2.5-7b-it-em-grpo-v0.3",
         backend="vllm",
-        quantization="4bit",
-        tensor_parallel_size=1, #2 for fp16
-        max_model_len=12288,
+        quantization="4bit", #None
+        tensor_parallel_size=1, #2 for fp16 - 1 for 4bit
+        max_model_len=8192, # 12288 #8192 4096
         reranker_device="cuda:1",
-        retrieval_topk=50,
+        retrieval_topk=3,
+        max_iter=20,
         device="cuda:0",
         qrel_file=f"{DATA}/{SPLIT}_qrels_wiki2.jsonl",
         dataset_file=f"{DATA}/{SPLIT}_queries_wiki2.jsonl",
-        output_file=f"{ME}/run_output/{SPLIT}_singlestep_qwen_4bit_rerankl6_output.jsonl",
-        metrics_file=f"{ME}/run_output/{SPLIT}_singlestep_qwen_4bit_rerankl6_metrics.json",
-        limit=5,
+        output_file=f"{SHARED}/../users/mwouw/output.jsonl",
+        metrics_file=f"{SHARED}/../users/mwouw/metrics.jsonl",
+        limit = 1,
+        slurm_job_id=os.environ.get("SLURM_JOB_ID", "0"),
+        elephant_path=MODEL,
+        llama_server_path=SERVER_BIN,
+        elephant_log=LOG,
+        elephant_retriever_type=ElephantTypes.JUDGE_RELEVANCY
     )
     
     os.makedirs(os.path.dirname(args.output_file), exist_ok=True)

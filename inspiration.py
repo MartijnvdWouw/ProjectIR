@@ -160,12 +160,13 @@ class ElephantRetriever(BaseRetriever):
         result = []
 
         for (contents, score) in mini_lm_result:
-            #Below is elephant calling framework
-            state = {} #TODO
-            questions = {} #TODO
-            self.server.decide(state, questions)
+            state = {"context": context, "query": query, "document": contents, "retriever_relevancy_score": score}
+            question = ElephantPrompts.JUDGE_RELEVANCY_PROMPT
+            response = self.server.decide(state, question)
+            print(response)
 
-            is_relevant = True
+            question_result = response["answers"]["is_relevant"]
+            is_relevant = question_result["noul"] >= 0.65
 
             if is_relevant:
                 result.append((contents, score))
@@ -190,7 +191,16 @@ class ElephantTypes():
     JUDGE_RELEVANCY = "JUDGE_RELEVANCY"
 
 class ElephantPrompts():
-    JUDGE_RELEVANCY_PROMPT = "TODO"
+    JUDGE_RELEVANCY_PROMPT = {
+        "is_relevant": {
+            "type": "noul",
+            "instructions": "Is this document relevant for answering the query given the past context?",
+            "criteria": {
+                "true": "When the document is relevant (i.e. contains relevant information) and has not been seen before",
+                "false": "When the document does not contain relevant information or has been seen before."
+            }
+        }
+    }
 
 
 PROMPT_SEARCHR1 = """Answer the given question.
