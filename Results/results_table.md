@@ -11,9 +11,8 @@
 | 4-bit, top_p 0.9 | 5.48 | 17.33 | 18.92 | 29.09 | 57.00 |
 | fp16, top_p 0.9 | 6.60 | 18.20 | 20.03 | 31.88 | 61.29 |
 | 4-bit, top_p 0.9, *partial index* (job 12649019) | 5.09 | 16.69 | 18.12 | 27.82 | 54.93 |
-| results Alec | 5.51 | 14.39 | 16.81 | 28.98 | 57.15 |
-| result query type | 5.01 | 16.69 | 18.20 | 26.79 | 52.38 |
-| result query generation | 5.56 | 17.49 | 19.24 | 29.33 | 56.52 |
+| result query type 4-bit | 5.01 | 16.69 | 18.20 | 26.79 | 52.38 |
+| result query generation 4-bit | 5.56 | 17.49 | 19.24 | 29.33 | 56.52 |
  
 ## Single-step retriever, K=50
 
