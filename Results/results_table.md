@@ -32,6 +32,7 @@
 
 | Run | E-R@3 | E-R@10 | E-R@50 | E-R@100 | E-R@1000 | R@100 | nDCG@3 | nDCG@10 |
 |---|---|---|---|---|---|---|---|---|
+| Baseline paper: | 2.28 | 6.27 | NA | 19.95 | 43.82 | NA | NA | NA |
 | Baseline: BM25 + MiniLM | 2.47 | 7.39 | NA | 27.89 | 46.91 | NA | NA | NA |
 | Baseline: BM25 + MiniLM 4-bit (Colab L4) | 3.99 | 10.53 | 23.96 | 30.21 | 41.97 | 20.51 | 7.69 | 8.56 |
 
