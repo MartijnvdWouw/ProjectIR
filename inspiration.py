@@ -12,12 +12,17 @@ import math
 from typing import List, Dict, Any, Set
 import subprocess
 import atexit
+import os
+import random
+import hashlib
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 class BaseRetriever:
     def __init__(self, config):
         self.topk = config.retrieval_topk
 
-        self.index_path = Path("/vol/csedu-nobackup/course/I00041_informationretrieval/users/ableckmann/indexes/lucene-index-wiki2-large") #Path("/vol/csedu-nobackup/course/I00041_informationretrieval/users/ableckmann/indexes/lucene-index-wiki2-large") 
+        self.index_path = Path(getattr(config, "index_path", None) or "/vol/csedu-nobackup/course/I00041_informationretrieval/users/ableckmann/indexes/lucene-index-wiki2-small") #Path("/vol/csedu-nobackup/course/I00041_informationretrieval/users/ableckmann/indexes/lucene-index-wiki2-large") 
         self.retrieval_model_path = "cross-encoder/ms-marco-MiniLM-L6-v2"
 
     def _search(self, query: str, num: int = None, return_score: bool = False, qid: str = None, context = None):
@@ -48,10 +53,10 @@ class RerankRetriever(BaseRetriever):
     def set_topk(self, new_k):
         self.topk = new_k
     
-    def _rerank_documents(self, query, contents):
+    def _rerank_documents(self, query, contents, num=None):
         query_doc_pairs = [(query, doc['contents']) for doc in contents]
         scores = self.cross_encoder.predict(query_doc_pairs)        
-        reranked_docs = sorted(zip(scores, contents), key=lambda x: x[0], reverse=True)[:self.topk]
+        reranked_docs = sorted(zip(scores, contents), key=lambda x: x[0], reverse=True)[:num or self.topk]
         scores, sorted_contents = zip(*reranked_docs)
         return list(sorted_contents), list(scores)
 
@@ -72,12 +77,15 @@ class RerankRetriever(BaseRetriever):
         
         # Second-stage
         if len(all_contents) > 0:
-            results, scores = self._rerank_documents(query, all_contents)
+            results, scores = self._rerank_documents(query, all_contents, num)
         
         return (results, scores) if return_score else results
 
     def _batch_search(self, query_list: List[str], num: int = None, return_score: bool = False):
         pass
+    
+class DecisionError(RuntimeError):
+    """The decision server did not answer (after retries)"""
 
 class ElephantServer():
     def __init__(self, config):
@@ -86,62 +94,397 @@ class ElephantServer():
         self.model = config.elephant_path
         self.server_bin = config.llama_server_path
         self.log = config.elephant_log
-        self.url = f"http://127.0.0.1:{self.port}"
+        self.ctx = getattr(config, "elephant_ctx", 8192)
+        self.workers = getattr(config, "decision_workers", 4)
+        self.external = getattr(config, "elephant_url", None)
+        self.url = self.external or f"http://127.0.0.1:{self.port}"
+        self.process = None
+        self.lock = threading.Lock()
+        self.stats = {"calls": 0, "cached": 0, "failed": 0, "seconds": 0.0, "input_tokens": 0}
+        
+        self._reported = False
+        self.cache_file = getattr(config, "decision_cache", None) # Caching, reuse answered requests
+        self.cache = {}
+        if self.cache_file and os.path.exists(self.cache_file):
+            with open(self.cache_file, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        entry = json.loads(line)
+                        self.cache[entry["key"]] = entry["response"]
+                    except (json.JSONDecodeError, KeyError):
+                        pass
+            print(f"Decision cache: {len(self.cache)} answers loaded from {self.cache_file}")
+        
         atexit.register(self.terminate)
 
     def start(self):
+        if self.external:
+            requests.get(f"{self.url}/health", timeout=10).raise_for_status()
+            print(f"Using the running decision server at {self.url}")
+            return        
+        
+        env = os.environ.copy()
+        gpus = env.get("CUDA_VISIBLE_DEVICES", "0,1").split(",")
+        env["CUDA_VISIBLE_DEVICES"] = gpus[-1]
+        
         with open(self.log, "w", encoding="utf-8") as log:
-            process = subprocess.Popen(
-                [self.server_bin, "-m", self.model, "-ngl", "99", "-c", "16384", "-fa", "on", "--jinja",
-                "--host", "127.0.0.1", "--port", str(self.port)],
-                stdout=log, stderr=subprocess.STDOUT)
+            self.process = subprocess.Popen(
+                [self.server_bin, "-m", self.model, "-ngl", "99", "-c", str(self.ctx), "-np", str(self.workers), "-kvu", "-b", "2048", "-ub", "2048", "-fa", "on", "--jinja",
+                 "--host", "127.0.0.1", "--port", str(self.port)],
+                stdout=log, stderr=subprocess.STDOUT, env=env)
 
             while True:
-                if process.poll() is not None:
-                    raise RuntimeError(f"llama-server exited, see {self.log}:\n" + log.read()[-3000:])
+                if self.process.poll() is not None:
+                    raise RuntimeError(f"llama-server exited, see {self.log}:\n" + self._log_tail())
                 try:
                     if requests.get(f"{self.url}/health", timeout=2).status_code == 200:
                         break
                 except requests.ConnectionError:
                     pass
                 time.sleep(5)
-            if "decision model type" not in log.read():
+            if "decision model type" not in self._log_tail(10**6):
                 print("WARNING: no decision metadata in log (llama.cpp too old?)")
-
-        self.process = process
+            subprocess.run(["nvidia-smi", "--query-gpu=index,memory.used,memory.total", "--format=csv"])
+    
+    def _log_tail(self, n=3000) :
+        with open(self.log, encoding="utf-8", errors="replace") as f:
+            return f.read()[-n:]
 
     def terminate(self):
-        if self.process is not None:
+        s = self.stats
+        if not self._reported and (s["calls"] or s["cached"]):
+            print(f"Decision model: {s['calls']} calls ({s['seconds'] / max(1, s['calls']):.2f}s each), "
+                f"{s['cached']} from cache, {s['failed']} failed, {s['input_tokens']} input tokens")
+            self._reported = True
+            
+        if self.process is not None and self.process.poll() is None:
             self.process.terminate()
-            self.process.wait()
+            try:
+                self.process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+                
+    def _key(self, state, questions):
+        return hashlib.sha256(json.dumps([os.path.basename(str(self.model)), state, questions], sort_keys=True).encode()).hexdigest()
 
     def decide(self, state, questions):
-        response = requests.post(f"{self.url}/v1/systemone", json={"state": state, "questions": questions}, timeout=300)
-        response.raise_for_status()
-        return response.json()
+        key = self._key(state, questions)
+        with self.lock:
+            if key in self.cache:
+                self.stats["cached"] += 1
+                return self.cache[key]
+        t = time.time()
+        for attempt in range(3):
+            try:
+                response = requests.post(f"{self.url}/v1/systemone", json={"state": state, "questions": questions}, timeout=300)
+                response.raise_for_status()
+                out = response.json()
+                break
+            except requests.RequestException as e:
+                if attempt == 2:
+                    with self.lock:
+                        self.stats["failed"] += 1
+                    raise DecisionError(f"decision request failed 3 times: {e}") from e
+                time.sleep(5 * (attempt + 1))
+        with self.lock:
+            if self.stats["calls"] == 0:
+                print("First decision response:", json.dumps(out)[:600])
+            self.stats["calls"] += 1
+            self.stats["seconds"] += time.time() - t
+            self.stats["input_tokens"] += (out.get("usage") or {}).get("input_tokens") or 0
+            if self.cache_file:
+                self.cache[key] = out
+                with open(self.cache_file, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"key": key, "response": out}) + "\n")
+        return out
 
-class ElephantRetriever(BaseRetriever):
+    def decide_many(self, requests_list):
+        # independent requests in parallel, llama-server answers them in its parallel slots
+        if len(requests_list) <= 1 or self.workers <= 1:
+            return [self.decide(state, questions) for state, questions in requests_list]
+        with ThreadPoolExecutor(max_workers=self.workers) as ex:
+            return list(ex.map(lambda sq: self.decide(*sq), requests_list))
+        
+### reranking helpers ###
+def pl_topm_inclusion(p, m):
+    # P(label among the m winners) when p are Plackett-Luce first-choice probabilities
+    labels = list(p)
+    w = np.array([max(float(p[l]), 1e-9) for l in labels])
+    w = w / w.sum()
+    incl = dict.fromkeys(labels, 0.0)
+    def rec(remaining, prob, depth):
+        if depth == m:
+            return
+        tot = w[remaining].sum()
+        for i in remaining:
+            q = prob * w[i] / tot
+            incl[labels[i]] += q
+            rec([j for j in remaining if j != i], q, depth + 1)
+    rec(list(range(len(labels))), 1.0, 0)
+    return incl
+
+def snake_groups(ordered, n_groups):
+    # deal in seed order 1..G, then G..1, mixed candidate set
+    groups = [[] for _ in range(n_groups)]
+    for i, d in enumerate(ordered):
+        rnd, pos = divmod(i, n_groups)
+        groups[pos if rnd % 2 == 0 else n_groups - 1 - pos].append(d)
+    return groups
+
+def plan_stages(n, topk, group_size=5, keep=0.4):
+    stages, alive = [], n
+    while alive > topk:
+        g = math.ceil(alive / group_size)
+        target = max(topk, math.ceil(alive * keep))
+        stages.append((alive, g, target))
+        alive = target
+    return stages
+
+def split_winners(sizes, target):
+    alive = sum(sizes)
+    ms = [min(max(1, round(target * s / alive)), max(1, s - 1)) for s in sizes]
+    while sum(ms) > target:
+        i = max((i for i in range(len(ms)) if ms[i] > 1), key=lambda i: ms[i])
+        ms[i] -= 1
+    while sum(ms) < target:
+        i = max((i for i in range(len(ms)) if ms[i] < sizes[i]), key=lambda i: sizes[i] - ms[i])
+        ms[i] += 1
+    return ms
+
+def rank_prior(r, n, kind, k=10):
+    return {"linear": (n - r) / (n - 1) if n > 1 else 1.0,      
+            "reciprocal": (k + 1) / (k + r),
+            "dcg": 1 / math.log2(1 + r)}[kind]
+
+def score_prior(scores, kind, tau=2.0):
+    s = np.array(scores, dtype=float)
+    if kind == "sigmoid":
+        return 1 / (1 + np.exp(-s))                              
+    if kind == "softmax":
+        e = np.exp((s - s.max()) / tau)
+        return e / e.max()
+    if kind == "minmax":
+        return (s - s.min()) / (s.max() - s.min() + 1e-9)
+    raise ValueError(kind)
+
+def fuse(docs, points, max_points, method, lam=0.3, k=10, tau=2.0, rank_key="minilm_rank", score_key="minilm_score"):
+    # {doc_id: final score}: final = (1 - lam) * DM + lam * prior(MiniLM); "none" = the DM alone
+    ids = [d["id"] for d in docs]
+    n = len(docs)
+    P = {i: points.get(i, 0.0) / max_points for i in ids}
+    r = {d["id"]: d[rank_key] for d in docs}
+    if method == "none":
+        return P
+    if method in ("linear", "reciprocal", "dcg"):
+        return {i: (1 - lam) * P[i] + lam * rank_prior(r[i], n, method, k) for i in ids}
+    if method == "rrf":
+        rt = {i: pos + 1 for pos, i in enumerate(sorted(ids, key=lambda i: (-P[i], r[i])))}
+        return {i: 1 / (k + rt[i]) + 1 / (k + r[i]) for i in ids}
+    if method in ("sigmoid", "softmax", "minmax"):
+        pr = dict(zip(ids, score_prior([d[score_key] for d in docs], method, tau)))
+        return {i: (1 - lam) * P[i] + lam * pr[i] for i in ids}
+    if method == "loglinear":                                    # product of experts: P * sigmoid(s)^lam
+        return {d["id"]: math.log(P[d["id"]] + 1e-3) - lam * math.log1p(math.exp(-d[score_key])) for d in docs}
+    raise ValueError(method)
+
+def order_by(docs, final, rank_key="minilm_rank"):
+    return sorted(docs, key=lambda d: (-final[d["id"]], d[rank_key]))
+
+RERANK_DEFAULTS = dict(
+    rerank_candidates=20,      # N: the DM reorders MiniLM's top N, the rest keeps MiniLM's order - for DRA
+    rerank_final_k=3,          # tournament winners
+    rerank_rounds=1,           # tournaments with different shuffles
+    rerank_soft=True,          # soft (Plackett-Luce) points instead of 0/1
+    rerank_byes=0,             
+    rerank_fusion="sigmoid",   # MiniLM prior
+    rerank_lambda=0.3,         # weight of the prior - lambda
+    rerank_rrf_k=10,
+    rerank_tau=2.0,            # softmax temperature
+    rerank_use_question=True,  
+    rerank_use_context=True,   
+    rerank_use_think=True,     # the reasoning that triggered this search 
+    rerank_max_steps=5,        # most recent steps kept in the context
+    rerank_max_chars=1200,     # passage text shown to the DM
+    seed=0,
+)        
+
+class ElephantRetriever(RerankRetriever):
     def __init__(self, config):
-        super().__init__(config)
+        super().__init__(config) #BM25 + MiniLM
+        for name, value in RERANK_DEFAULTS.items():
+            if not hasattr(config, name):
+                setattr(config, name, value)
+        self.args = config
         self.server = ElephantServer(config)
         self.type = config.elephant_retriever_type
+        self.log_path = getattr(config, "rerank_log", None)    
+        self.n_fallback = 0
+        self._cand_query, self._cands = None, []
         self.server.start()
 
     def _search_type_judge_relevancy(self, query: str, num: int = None, return_score: bool = False, qid: str = None, context=None):
-        #TODO judgement logic
+        # #TODO judgement logic
         
-        #Below is elephant calling framework
-        state = {} #TODO
-        questions = {} #TODO
-        self.server.decide(state, questions)
-        return
+        # #Below is elephant calling framework
+        # state = {} #TODO
+        # questions = {} #TODO
+        # self.server.decide(state, questions)
+        # return
+        #TODO judgment logic. Placeholder: plain BM25+MiniLM result - test
+        return RerankRetriever._search(self, query, num, return_score, qid, context)
 
     def _search(self, query: str, num: int = None, return_score: bool = False, qid: str = None, context=None):
         match(self.type):
             case ElephantTypes.JUDGE_RELEVANCY:
                 return self._search_type_judge_relevancy(query, num, return_score, qid, context)
+            case ElephantTypes.RERANK_MINILM:
+                return self._search_type_rerank_minilm(query, num, return_score, qid, context)
+            case ElephantTypes.RERANK_TOURNAMENT:
+                return self._rerank_safely(self._search_type_rerank_tournament, query, num, return_score, qid, context)
+            case ElephantTypes.RERANK_POINTWISE:
+                return self._rerank_safely(self._search_type_rerank_pointwise, query, num, return_score, qid, context)
             case _:
                 raise RuntimeError(f"Unknown ElephantRetriever type: {self.type}")
+
+    ### reranking ###
+    def _rerank_safely(self, method, query, num, return_score, qid, context):
+        try:
+            return method(query, num, return_score, qid, context)
+        except DecisionError as e:
+            self.n_fallback += 1
+            print(f"[{qid}] decision model failed ({e}); MiniLM order used ({self.n_fallback} fallbacks so far)")
+            self._log(qid, query, context, {"fallback": True})
+            return self._search_type_rerank_minilm(query, num, return_score, qid, context)
+
+    def _candidates(self, query):
+        # MiniLM ranking of the BM25 top 1000, split into the top N for the DM and the rest
+        if query != self._cand_query:
+            docs, scores = RerankRetriever._search(self, query, num=1000, return_score=True)
+            self._cands = [dict(d, minilm_rank=i + 1, minilm_score=float(s)) for i, (d, s) in enumerate(zip(docs, scores))]
+            self._cand_query = query
+        n = self.args.rerank_candidates
+        return self._cands[:n], self._cands[n:], "minilm_rank"
+
+    def _state(self, query, context, passages):
+        # passages last, so llama-server can reuse the prefix
+        a = self.args
+        question, path, think = None, [], None
+        if isinstance(context, dict):
+            question, path, think = context.get("question"), context.get("reasoning_path") or [], context.get("current_think")
+        elif isinstance(context, list):
+            path = context
+        if not a.rerank_use_question:
+            question = None  
+        state = {"question": question or query}
+        if question and query.strip() != question.strip():
+            state["search_query"] = query.strip()
+        steps = path[-a.rerank_max_steps:] if a.rerank_max_steps else path
+        if a.rerank_use_context and steps:
+            state["previous_searches"] = [s.get("search_query", "").strip() for s in steps if s.get("search_query")]
+            state["reasoning_so_far"] = [s.get("think", "")[:400] for s in steps if s.get("think")]
+        if a.rerank_use_context and a.rerank_use_think and think:
+            state["why_this_search"] = think[:400]
+        state["passages"] = passages
+        return state
+
+    def _fmt(self, d):
+        sec = d.get("section") or ""
+        sec = " > ".join(sec) if isinstance(sec, list) else str(sec)
+        return f'Title: {d.get("title", "")}' + (f" | Section: {sec}" if sec else "") + f' | {d["contents"][: self.args.rerank_max_chars]}'
+
+    def _finish(self, ranked, num, return_score):
+        out = ranked[: (num or self.topk)]
+        return (out, [float(len(ranked) - i) for i in range(len(out))]) if return_score else out
+
+    def _log(self, qid, query, context, entry):
+        if not self.log_path:
+            return
+        path = (context.get("reasoning_path") or []) if isinstance(context, dict) else (context or [])
+        with open(self.log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"qid": qid, "step": len(path), "query": query, "type": self.type, **entry}) + "\n")
+
+    # MiniLM order - baseline
+    def _search_type_rerank_minilm(self, query, num=None, return_score=False, qid=None, context=None):
+        top, rest, _ = self._candidates(query)
+        return self._finish(top + rest, num, return_score)
+
+    # TourRank reranker + prior
+    def _run_tournament(self, query, context, cands, rank_key, r, qid):
+        a = self.args
+        rng = random.Random(f"{a.seed}-{r}-{qid}-{query}")
+        stages = plan_stages(len(cands), a.rerank_final_k)
+        hard = {d["id"]: 0.0 for d in cands}
+        soft = dict(hard)
+        calls = 0
+        alive = sorted(cands, key=lambda d: d[rank_key])
+        for s, (_, n_groups, target) in enumerate(stages):
+            byes = alive[: a.rerank_byes] if s == 0 else []
+            if byes:
+                alive, target = alive[len(byes):], target - len(byes)
+                n_groups = max(1, math.ceil(len(alive) / 5))
+                for d in byes:
+                    hard[d["id"]] += 1
+                    soft[d["id"]] += 1
+            groups = snake_groups(alive, n_groups)
+            ms = split_winners([len(g) for g in groups], target)
+            requests_, metas, winners = [], [], list(byes)
+            for g, m in zip(groups, ms):
+                if m >= len(g):
+                    winners += g
+                    for d in g:
+                        hard[d["id"]] += 1
+                        soft[d["id"]] += 1
+                    continue
+                shown = g[:]
+                rng.shuffle(shown)  # position bias
+                labels = {f"P{i + 1}": d for i, d in enumerate(shown)}
+                state = self._state(query, context, {l: self._fmt(d) for l, d in labels.items()})
+                requests_.append((state, ElephantPrompts.rerank_group_prompt(list(labels))))
+                metas.append((labels, m))
+            calls += len(requests_)
+            for resp, (labels, m) in zip(self.server.decide_many(requests_), metas):
+                probs = resp["answers"]["best"]["probabilities"]
+                incl = pl_topm_inclusion({l: probs.get(l, 0.0) for l in labels}, m)
+                for l in labels:
+                    soft[labels[l]["id"]] += incl[l]
+                for l in sorted(labels, key=lambda l: (-incl[l], labels[l][rank_key]))[:m]:
+                    hard[labels[l]["id"]] += 1
+                    winners.append(labels[l])
+            alive = sorted(winners, key=lambda d: (-hard[d["id"]], d[rank_key]))
+        return hard, soft, len(stages), calls
+
+    def _search_type_rerank_tournament(self, query, num=None, return_score=False, qid=None, context=None):
+        a = self.args
+        top, rest, rank_key = self._candidates(query)
+        hard = {d["id"]: 0.0 for d in top}
+        soft = dict(hard)
+        calls, n_stages = 0, 1
+        for r in range(a.rerank_rounds):
+            h, s_, n_stages, c = self._run_tournament(query, context, top, rank_key, r, qid)
+            calls += c
+            for i in hard:
+                hard[i] += h[i]
+                soft[i] += s_[i]
+        points = soft if a.rerank_soft else hard
+        max_points = max(1, n_stages * a.rerank_rounds)
+        final = fuse(top, points, max_points, a.rerank_fusion, a.rerank_lambda, a.rerank_rrf_k, a.rerank_tau, rank_key=rank_key)
+        self._log(qid, query, context, {"fusion": a.rerank_fusion, "lambda": a.rerank_lambda, "calls": calls,
+                                        "max_points": max_points,
+                                        "cands": [[d["id"], d[rank_key], round(d["minilm_score"], 6), round(points[d["id"]], 6)] for d in top]})
+        return self._finish(order_by(top, final, rank_key) + rest, num, return_score)
+
+    # Pointwise comparison + prior
+    def _search_type_rerank_pointwise(self, query, num=None, return_score=False, qid=None, context=None):
+        a = self.args
+        top, rest, rank_key = self._candidates(query)
+        reqs = [(self._state(query, context, {"P1": self._fmt(d)}), ElephantPrompts.RERANK_POINTWISE_PROMPT) for d in top]
+        resps = self.server.decide_many(reqs)
+        u = {d["id"]: float(r["answers"]["useful"]["noul"]) for d, r in zip(top, resps)}
+        final = fuse(top, u, 1.0, a.rerank_fusion, a.rerank_lambda, a.rerank_rrf_k, a.rerank_tau, rank_key=rank_key)
+        self._log(qid, query, context, {"fusion": a.rerank_fusion, "lambda": a.rerank_lambda, "calls": len(top),
+                                        "cands": [[d["id"], d[rank_key], round(d["minilm_score"], 6), round(u[d["id"]], 6)] for d in top]})
+        return self._finish(order_by(top, final, rank_key) + rest, num, return_score)
     
 
     def _batch_search(self, query_list: List[str], num: int = None, return_score: bool = False):
@@ -149,9 +492,26 @@ class ElephantRetriever(BaseRetriever):
 
 class ElephantTypes():
     JUDGE_RELEVANCY = "JUDGE_RELEVANCY"
+    RERANK_MINILM = "RERANK_MINILM"            
+    RERANK_TOURNAMENT = "RERANK_TOURNAMENT"    
+    RERANK_POINTWISE = "RERANK_POINTWISE"      
 
 class ElephantPrompts():
     JUDGE_RELEVANCY_PROMPT = "TODO"
+    RERANK_GROUP_INSTRUCTIONS = (
+        "Several passages are given in state.passages. Which ONE passage is the most useful for answering the "
+        "question? Prefer passages about an entity the question asks about that contain the attribute the question "
+        "needs (a number, date, membership). If earlier searches are given, prefer passages that add something new.")
+    RERANK_POINTWISE_PROMPT = {
+        "useful": {"type": "noul",
+                   "instructions": "Is the passage in state.passages useful for answering the question?",
+                   "criteria": {"true": "It is about an entity the question asks about and contains information needed for the answer.",
+                                "false": "It is off-topic, about an unrelated entity, or lacks the needed information."}}}
+
+    @staticmethod
+    def rerank_group_prompt(labels):
+        return {"best": {"type": "choice", "instructions": ElephantPrompts.RERANK_GROUP_INSTRUCTIONS,
+                         "criteria": {l: f"Passage {l} in state.passages" for l in labels}}}
 
 
 PROMPT_SEARCHR1 = """Answer the given question.
@@ -826,7 +1186,10 @@ class BasicRAG:
             backbone_tokenizer = transformers.AutoTokenizer.from_pretrained(args.model_name_or_path)
             self.generator = LLMGenerator_hf_local(backbone_model, backbone_tokenizer, device, args)
 
-        self.retriever = RerankRetriever(args)
+        if getattr(args, 'retriever', 'rerank_l6') == 'elephant':
+            self.retriever = ElephantRetriever(args)
+        else:
+            self.retriever = RerankRetriever(args)
 
     # --- Information Extraction Functions
     def get_unique_docs(self, docs_lst:list):
@@ -914,7 +1277,8 @@ class SearchR1_Model(BasicRAG):
             tmp_query = self.get_query(output_text)
             if tmp_query is None:
                 break
-            search_docs, ranked_list = self._search_for_step(tmp_query.strip(), qid=qid, context=reasoning_path)
+            context = {"question": question, "reasoning_path": reasoning_path, "current_think": self.get_think(output_text)}
+            search_docs, ranked_list = self._search_for_step(tmp_query.strip(), qid=qid, context=context)
             search_results = passages2string(search_docs)
             
             step_entry = {'think': self.get_think(output_text), 'search_query': tmp_query, 'docs': search_docs}
@@ -945,86 +1309,6 @@ def passages2string(retrieval_result):
         format_reference += f"Doc {idx+1} (Title: {title}) {text}\n"
     return format_reference
 
-# class SingleRetrieval(BasicRAG):
-#     MAX_PROMPT_TOKENS = 3500   # lower this if you still hit OOM
-#     MAX_DOC_CHARS = 700        # per-document truncation
-
-#     def __init__(self, device, args):
-#         super().__init__(device, args)
-
-#     # ---- helpers -------------------------------------------------------
-#     def _truncate_docs(self, docs, max_chars=None):
-#         max_chars = max_chars or self.MAX_DOC_CHARS
-#         out = []
-#         for d in docs:
-#             d = dict(d)
-#             d['contents'] = d['contents'][:max_chars]
-#             out.append(d)
-#         return out
-
-#     def _n_tokens(self, text):
-#         return len(self.generator.tokenizer.encode(text))
-
-#     def _info_block(self, docs, max_chars=None):
-#         return f"<information>{passages2string(self._truncate_docs(docs, max_chars))}</information>\n\n"
-
-#     # ---- main loop -----------------------------------------------------
-#     def inference(self, question, generation_temp=0.7, qid=None, max_iter=4):
-#         base = PROMPT_SEARCHR1.format(question=question) + NUMERIC_HINT
-
-#         search_docs = self.retriever.search(question, qid=qid)   # initial retrieval
-#         first_info = "\n\n" + self._info_block(search_docs)
-#         steps = []                      # each item: model output + its real search results
-
-#         reasoning_path = [{'think': '', 'search_query': '', 'docs': search_docs}]
-#         prediction = ""
-#         final_out = ""
-
-#         for it in range(max_iter):
-#             # build prompt; drop the oldest steps until it fits
-#             while True:
-#                 prompt = base + first_info + "".join(steps)
-#                 n_tok = self._n_tokens(prompt)
-#                 if n_tok <= self.MAX_PROMPT_TOKENS or not steps:
-#                     break
-#                 steps.pop(0)
-#             print(f"[iter {it}] prompt tokens: {n_tok}")
-
-#             out, _ = self.generator.generate(
-#                 [{"role": "user", "content": prompt}],
-#                 stopping_criteria=self.generator.rar_stopping_criteria,  # stops at </search>
-#                 max_new_tokens=512,
-#                 temperature=generation_temp,
-#             )
-#             torch.cuda.empty_cache()
-#             final_out = out
-
-#             q = self.get_query(out)
-#             reasoning_path.append({'think': self.get_think(out), 'search_query': q})
-
-#             if q is None:                       # model gave its final answer
-#                 prediction = self.get_answer(out)
-#                 break
-
-#             docs = self.retriever.search(q.strip(), qid=qid)       # REAL retrieval
-#             reasoning_path[-1]['docs'] = docs
-#             steps.append(f"{out}\n{self._info_block(docs)}")
-#         else:
-#             # ran out of iterations: force a final answer
-#             prompt = base + first_info + "".join(steps[-1:]) + \
-#                 "\nYou must give your final answer now.\n<think>"
-#             out, _ = self.generator.generate(
-#                 [{"role": "user", "content": prompt}],
-#                 stopping_criteria=self.generator.rar_answer_stopping_criteria,
-#                 max_new_tokens=256,
-#                 temperature=generation_temp,
-#             )
-#             torch.cuda.empty_cache()
-#             prediction = self.get_answer("<think>" + out)
-#             reasoning_path.append({'think': self.get_think("<think>" + out), 'search_query': None})
-
-#         reasoning_path.append({'think': '', 'prediction': prediction})
-#         return reasoning_path, prediction
 
 class SingleRetrieval(BasicRAG):
     def __init__(self, device, args):
