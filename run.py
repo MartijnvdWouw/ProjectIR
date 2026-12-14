@@ -334,7 +334,7 @@ if __name__ == "__main__":
     TPHILIPSEN = "/vol/csedu-nobackup/course/I00041_informationretrieval/users/tphilipsen"
     SERVER_BIN = f"{TPHILIPSEN}/llama.cpp/build/bin/llama-server"
     MODEL = f"{TPHILIPSEN}/elephant-1-Q8_0/elephant-1.Q8_0.gguf"
-    LOG = f"{TPHILIPSEN}/elephant-server-{os.environ.get('SLURM_JOB_ID', 'local')}.log"
+    LOG = f"{TPHILIPSEN}/../mwouw/elephant-server-{os.environ.get('SLURM_JOB_ID', 'local')}.log"
 
     args = SimpleNamespace(
         method="search_r1",
@@ -352,7 +352,7 @@ if __name__ == "__main__":
         dataset_file=f"{DATA}/{SPLIT}_queries_wiki2.jsonl",
         output_file=f"{SHARED}/../users/mwouw/output.jsonl",
         metrics_file=f"{SHARED}/../users/mwouw/metrics.jsonl",
-        limit = 1,
+        limit = None,
         slurm_job_id=os.environ.get("SLURM_JOB_ID", "0"),
         elephant_path=MODEL,
         llama_server_path=SERVER_BIN,

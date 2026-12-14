@@ -98,8 +98,8 @@ class ElephantServer():
         with open(self.log, "w", encoding="utf-8") as log:
             process = subprocess.Popen(
                 [self.server_bin, "-m", self.model, "-ngl", "99", "-c", "16384", "-fa", "on", "--jinja",
-                "--host", "127.0.0.1", "--port", str(self.port)],
-                stdout=log, stderr=subprocess.STDOUT)
+                "--host", "127.0.0.1", "--port", str(self.port), "-b", "4096", "-ub", "4096"],
+                stdout=log, stderr=subprocess.STDOUT, env=env)
 
             while True:
                 if process.poll() is not None:
@@ -163,24 +163,27 @@ class ElephantRetriever(BaseRetriever):
     def _search_type_judge_relevancy(self, query: str, num: int = None, return_score: bool = False, qid: str = None, context=None):
         hits = self._search_bm25(query)
         mini_lm_result = self._rerank_documents(query, hits)
-
+        if (context is not None):
+            context = context[-2:]
+        
         result = []
+        if (context is None or len(context) == 0):
+            result = list(zip(*mini_lm_result))
 
-        for (contents, score) in zip(*mini_lm_result):
-            state = {"context": context, "query": query, "document": contents, "retriever_relevancy_score": float(score)}
-            question = ElephantPrompts.JUDGE_RELEVANCY_PROMPT
-            print(state,question)
-            response = self.server.decide(state, question)
-            print(response)
+        if (context is not None and len(context) > 0):
+            for (contents, score) in zip(*mini_lm_result):
+                state = {"context": context, "query": query, "document": contents, "retriever_relevancy_score": float(score)}
+                question = ElephantPrompts.JUDGE_RELEVANCY_PROMPT
+                response = self.server.decide(state, question)
 
-            question_result = response["answers"]["is_relevant"]
-            is_relevant = question_result["noul"] >= 0.65
+                question_result = response["answers"]["is_relevant"]
+                is_relevant = question_result["noul"] >= 0.60
 
-            if is_relevant:
-                result.append((contents, score))
+                if is_relevant:
+                    result.append((contents, score))
 
-            if len(result) >= self.topk:
-                break
+                if len(result) >= self.topk:
+                    break
 
         return result[:self.topk] if return_score else [pair[0] for pair in result[:self.topk]]
 
@@ -202,10 +205,10 @@ class ElephantPrompts():
     JUDGE_RELEVANCY_PROMPT = {
         "is_relevant": {
             "type": "noul",
-            "instructions": "Is this document relevant for answering the query given the past context?",
+            "instructions": "Is this document relevant for answering the query given the past context? Relevant meaning that the document contains useful information to answer the given query, not necessarily all the information.",
             "criteria": {
-                "true": "When the document is relevant (i.e. contains relevant information) and has not been seen before",
-                "false": "When the document does not contain relevant information or has been seen before."
+                "true": "When the document is relevant (i.e. contains relevant information) and has not been seen before in the context",
+                "false": "When the document does not contain relevant information or has been seen before in the context."
             }
         }
     }
