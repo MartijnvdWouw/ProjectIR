@@ -32,7 +32,7 @@ All our runs use 4-bit quantized Search-R1 / Qwen2.5-7B alongside 8-bit (`Q8_0`)
 | DM Reranking (N = 20): + Pointwise (no context) | 6.28 | **18.68**<sup>Δ</sup> | **20.19**<sup>Δ</sup> | 31.72<sup>Δ</sup> | **67.97**<sup>Δ</sup> |
 | ***Single-Step Retriever (K = 50, Qwen2.5-7B-Instruct, 4-bit)*** | | | | | |
 | Paper reference: E5 & Qwen2.5-7B (Table 8) | 3.42 | 7.00 | 8.82 | 14.47 | 24.32 |
-| BM25 + MiniLM-L6 (baseline) | **8.51** | 20.43 | 25.12 | 40.38 | 65.50 |
-| DM Reranking (N = 200): + TourRank (R = 1) | 8.19 | **21.14** | **26.31** | 46.74<sup>Δ</sup> | 66.53 |
+| BM25 + MiniLM-L6 (baseline) | 8.51 | 20.43 | 25.12 | 40.38 | 65.50 |
+| DM Reranking (N = 200): + TourRank (R = 1) | 8.19 | 21.14 | 26.31 | 46.74<sup>Δ</sup> | 66.53 |
 | DM Reranking (N = 200): + TourRank (R = 2) | 8.27 | 20.51 | 26.23 | **47.38**<sup>Δ</sup> | **68.44** |
-| DM Reranking (N = 200): + Pointwise | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| DM Reranking (N = 200): + Pointwise | **8.74** | **21.54** | **27.66**<sup>Δ</sup> | 47.06<sup>Δ</sup> | 66.85 |
